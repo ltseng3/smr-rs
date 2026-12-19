@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -367,7 +368,12 @@ class PairTests(unittest.TestCase):
                     (d/file).write_text(json.dumps(data))
             first,second=root/"A",root/"A-prime"
             self.assertFalse(compare(first,second)["issues"])
-            print("valid E0 pair without binary hashes or deployment fingerprints")
+            # A copied private session retains its original paths and IDs.
+            moved=root/"relocated"
+            shutil.copytree(first,moved/"A")
+            shutil.copytree(second,moved/"A-prime")
+            self.assertFalse(compare(moved/"A",moved/"A-prime")["issues"])
+            print("valid E0 pair (also after relocation) without binary hashes or deployment fingerprints")
             # Optional metadata differs; does not prevent a full-workflow comparison.
             path=second/"analysis/shareable.json"
             data=read(path)

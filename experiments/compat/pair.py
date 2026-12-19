@@ -34,12 +34,17 @@ def compare(a,b):
                 test(ar.json("source.json")==p["source"] and ar.json("inventory.json")==p["inventory"]
                      and ar.json("topology.json")==p["topology"],label+" raw run records")
             test(o["stage"]=="e0" and o["exit"]==0,label+" invocation")
-            test(o.get("run_dir")==str((d/"run").resolve()) and o.get("archive_path")==str(raw.resolve())
-                 and p.get("archive_path")==str(raw.resolve()) and p.get("plan_path")==str((d/"plan.json").resolve()),label+" paths")
+            # Compare paths as originally recorded, not their current absolute
+            # location: the PI may copy the private session to another machine.
+            recorded_run=Path(o["run_dir"])
+            recorded_attempt=recorded_run.parent
+            test(recorded_run.is_absolute() and recorded_run.name=="run"
+                 and o.get("archive_path")==p.get("archive_path")==str(recorded_attempt/"run.tar.gz")
+                 and p.get("plan_path")==str(recorded_attempt/"plan.json"),label+" paths")
             argv=o["argv"]
             test(argv.count("--out")==1 and argv[argv.index("--out")+1]==o["run_dir"]
-                 and argv.count("--suite")==1 and argv[argv.index("--suite")+1]==str((d/"suite.json").resolve())
-                 and argv.count("--topology")==1 and argv[argv.index("--topology")+1]==str((d/"topology.json").resolve()),label+" invocation paths")
+                 and argv.count("--suite")==1 and argv[argv.index("--suite")+1]==str(recorded_attempt/"suite.json")
+                 and argv.count("--topology")==1 and argv[argv.index("--topology")+1]==str(recorded_attempt/"topology.json"),label+" invocation paths")
             begin,end=o.get("begin_ns"),o.get("end_ns")
             epoch=m.get("start_ns")
             test(all(posint(v) and v>0 for v in (begin,end,epoch)) and begin<=epoch<epoch+14*10**9<=end,label+" invocation times")

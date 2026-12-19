@@ -145,7 +145,7 @@ B1=(--plan-dir "$PRIVATE/block1")
 python3 -B "$C/pair.py" "$PRIVATE/e0-b1-A-prime" "$PRIVATE/e0-b1-A" --out "$PRIVATE/e0-b1-pair.json"
 ```
 
-Inspect each pair result before proceeding. Pair gate uses ordinary records: same planned source/config/seed, actual role mapping, stable CPU allocation, distinct trial/cluster/paths, successful collected measurement and ordered non-overlapping controller times. No binary equality, remote audit, fingerprints or cryptographic binding. The two blocks are illustrations, not a sample-size/stopping rule. PI chooses reporting policy and practical effects after observing pilot variation; keep failed/zero/unpaired attempts.
+Inspect each pair result before proceeding. Pair gate uses ordinary records: same planned source/config/seed, actual role mapping, stable CPU allocation, distinct trial/cluster/paths, successful collected measurement and ordered non-overlapping controller times. Original recorded paths are compared even after copying a private session to another machine. No binary equality, remote audit, fingerprints or cryptographic binding. The two blocks are illustrations, not a sample-size/stopping rule. PI chooses reporting policy and practical effects after observing pilot variation; keep failed/zero/unpaired attempts.
 
 ### Failure and export
 

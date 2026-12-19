@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import sys
 import tarfile
 import tempfile
@@ -16,7 +17,7 @@ from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
 from plan import read,verify,plan
-from check import reconcile,sample_differences,Archive,inspect
+from check import reconcile,sample_differences,Archive,inspect,replay_summary
 import echo
 from pair import compare
 
@@ -25,6 +26,7 @@ verify(D)
 sys.path.insert(0,str(D/"experiments"))
 import client
 import metrics
+from profile_summary import STAGES
 
 
 def fixture(name):
@@ -68,6 +70,7 @@ class Accounting(unittest.TestCase):
                 ("duplicate",lambda x:x["records"].append(x["records"][0])),
                 ("epoch",lambda x:x["records"][0].update(scheduled_measurement_ns=1)),
                 ("zero_bytes",lambda x:x["records"][0].update(sent_wire_bytes=0)),
+                ("449_received_bytes",lambda x:x["records"][0].update(received_wire_bytes=449)),
                 ("missing_field",lambda x:x["records"][0].pop("received_wire_bytes")),
                 ("wrong_trial",lambda x:x["records"][0].update(trial_id="wrong")),
                 ("bad_hist_units",lambda x:x["records"][0].update(bin_ns=1000)),
@@ -75,7 +78,7 @@ class Accounting(unittest.TestCase):
             doc=fixture("positive")
             mutate(doc)
             self.assertEqual(assess(doc)["consistency"],"invalid",label)
-            if label=="zero_bytes":
+            if label in ("zero_bytes","449_received_bytes"):
                 self.assertEqual(upstream(doc)["status"],"OK")
             print(label,assess(doc)["issues"])
 
@@ -157,30 +160,65 @@ class Framing(unittest.IsolatedAsyncioTestCase):
                 await echo.read_group(reader)
 
 
-def synthetic_archive(path, planned, invalid=False):
-    """Full mocked donor archive; synthetic identities and TEST-NET addresses only."""
+    async def test_incomplete_group(self):
+        _,payload=client.make_group(dict(keys=64,write_pct=50),random.Random(3),2)
+        for cut in (1,5,21):  # partial prefix, after header, after first full subrequest
+            reader=asyncio.StreamReader()
+            reader.feed_data(payload[:cut])
+            reader.feed_eof()
+            with self.assertRaises(echo.IncompleteGroup):
+                await echo.read_group(reader)
+        reader=asyncio.StreamReader()
+        reader.feed_eof()
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await echo.read_group(reader)  # clean group-boundary EOF
+
+
+def synthetic_topology():
+    return dict(replicas=[1,2,3],clients=[6,7,8],controller_node_id=4,peer_port=7000,client_port=8000,
+                ssh_user="synthetic",nodes=[dict(id=n,tcp_ip=f"192.0.2.{n}",ssh_host=f"node-{n}.invalid",
+                   role="replica" if n<4 else "controller" if n==4 else "client") for n in (1,2,3,4,6,7,8)])
+
+
+def fixture_plan(root,block=0):
+    path=root/"topology.json"
+    path.write_text(json.dumps(synthetic_topology()))
+    out=root/"plan"
+    plan(D,out,block,path)
+    return read(out/"planned.json")
+
+
+def synthetic_inventory(topo):
+    return {str(n["id"]):dict(hostname=n["ssh_host"],boot_id=f"synthetic-{n['id']}",cpu_info="synthetic lscpu",
+        uname="synthetic",tcp_ip=n["tcp_ip"],ssh_host=n["ssh_host"],data_interface="synthetic0",data_link_type="ether",
+        **(dict(server_cpus=list(range(8)),client_cpus=[],profile_cpus=[8],rust="synthetic Rust 1.99.1")
+            if n["role"]=="replica" else dict(client_cpus=list(range(6)),server_cpus=[],profile_cpus=[6])
+            if n["role"]=="client" else {})) for n in topo["nodes"]}
+
+
+def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=1800000000000000000):
+    """Full mocked donor archive. Recorded summary is produced by D itself."""
     case=planned["case"]
-    trial="0"*32
     folder="trial"
-    epoch=1800000000000000000
     begin=epoch+4*10**9
     files={}
     def put(p,v):
         files[p]=v if isinstance(v,str) else json.dumps(v)
-    topo=dict(replicas=[1,2,3],clients=[6,7,8],controller_node_id=4,peer_port=7000,client_port=8000,
-              nodes=[dict(id=n,tcp_ip=f"192.0.2.{n}") for n in (1,2,3,4,6,7,8)])
+    topo=planned["requested_topology"]
     put("topology.json",[topo])
-    put("source.json",dict(commit=planned["server"],controller=4,clock_tolerance_ms=100,remote_dir="/tmp/rabia-synthetic"))
+    put("topology-requested.json",[topo])
+    remote="/tmp/rabia-synthetic-"+trial
+    put("source.json",dict(commit=planned["server"],controller=4,clock_tolerance_ms=100,remote_dir=remote))
     put("suite.json",dict(read(HERE.parent/"golden/cap128-only.json"),repetitions=1,queue_capacity=65536,seed=case["seed"]))
-    put("inventory.json",{str(n):dict(boot_id=f"synthetic-{n}",server_cpus=list(range(8)),client_cpus=list(range(6))) for n in (1,2,3,4,6,7,8)})
-    put("binary-hashes.json",{str(n):"a"*64 for n in (1,2,3)})
+    put("inventory.json",synthetic_inventory(topo))
+    # Deliberately omit all binary hashes. Under D11 this is a valid control.
     put("clock-preflight.json",{str(n):[-100,100] for n in (6,7,8)})
-    manifest=dict(case=case,trial_id=trial,start_ns=epoch,valid=True,execution_complete=True,
-        client_plan=planned["client_plan"],client_targets=planned["client_targets"],summary=dict(status="OK"),remote_folder="/tmp/rabia-synthetic/runs/"+trial,
+    manifest=dict(case=case,trial_id=trial,start_ns=epoch,valid=False,execution_complete=True,
+        client_plan=planned["client_plan"],client_targets=planned["client_targets"],remote_folder=remote+"/runs/"+trial,
         clock_offset_bounds_ns={str(n):[-100,100] for n in (1,2,3,6,7,8)},errors=[],cleanup_errors=[],collection_errors=[])
     for n in (1,2,3):
         put(f"build-{n}.log","Synthetic only; no cargo build")
-    conf="123\n"+str(case["seed"])+"\n"+"".join(f"192.0.2.{n}:7000 192.0.2.{n}:8000\n" for n in (1,2,3))
+    conf=str(cluster_id)+"\n"+str(case["seed"])+"\n"+"".join(f"192.0.2.{n}:7000 192.0.2.{n}:8000\n" for n in (1,2,3))
     put(folder+"/cluster.conf",conf)
     records=[]
     for n in (1,2,3,6,7,8):
@@ -190,10 +228,17 @@ def synthetic_archive(path, planned, invalid=False):
         put(root+"launch","")
         if n<6:
             put(root+"cluster.conf",conf)
-            put(root+"profile-window.json",dict(begin_ns=begin,duration_ns=10**10))
+            gate=dict(begin_ns=begin,duration_ns=10**10)
+            put(root+"profile-window.json",gate)
             put(root+"profile-complete","")
-            put(root+"profile-threads.jsonl",json.dumps(dict(begin_ns=begin,duration_ns=10**10))+"\n"+json.dumps(dict(sampler_cpu_ns=1)))
-            put(root+"node.log",f"rabia_stats replica={n-1} installed=110 merged=103 applied=101\n")
+            meta=dict(gate,pid=101,ticks_per_second=100,schedstats=0,sampler_cpus=[8])
+            endpoints=[dict(offset_ns=i*10**10,threads=[dict(tid=101,start_ticks=1,cpu_ticks=i,name="synthetic")]) for i in (0,1)]
+            put(root+"profile-threads.jsonl","".join(json.dumps(obj)+"\n" for obj in [meta,*endpoints,dict(sampler_cpu_ns=1)]))
+            lines=[]
+            for i in (0,1):
+                counters=" ".join(f"q_{stage}_count={i} q_{stage}_ns={i*10}" for stage in STAGES)
+                lines.append(f"rabia_stats replica={n-1} profile_unix_ns={begin+i*10**9} installed=110 merged=103 applied=101 pending_batches=1 {counters}\n")
+            put(root+"node.log","".join(lines))
         else:
             offset,count=planned["client_plan"][str(n)]
             rows=[r for r in planned["worker_schedule"] if r["node"]==n]
@@ -212,8 +257,15 @@ def synthetic_archive(path, planned, invalid=False):
             records.append(r)
             put(root+"node.log","READY\nRESULT "+json.dumps(r)+"\n")
     put(folder+"/client-results.json",records)
-    manifest["summary"]=metrics.summarize(case,records,{6:128,7:128,8:128},trial)
-    put(folder+"/manifest.json",manifest)
+    row,replayed,profile=replay_summary({k:v for k,v in files.items() if k.startswith("raw/")},manifest,[topo])
+    assert row["status"]=="OK" and replayed["valid"] is True, replayed
+    put(folder+"/manifest.json",replayed)
+    for name,value in profile.items():
+        put(folder+"/"+name,value)
+    return files
+
+
+def archive_files(path,files):
     with tarfile.open(path,"w:gz") as t:
         for p,v in files.items():
             data=v.encode()
@@ -222,21 +274,63 @@ def synthetic_archive(path, planned, invalid=False):
             t.addfile(m,io.BytesIO(data))
 
 
+def synthetic_archive(path,planned,invalid=False,**kw):
+    archive_files(path,synthetic_files(planned,invalid,**kw))
+
+
 class ArchiveTests(unittest.TestCase):
     def test_archive(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            plan(D,root/"plan",0)
-            planned=read(root/"plan/planned.json")
+            planned=fixture_plan(root)
             for invalid in (False,True):
                 path=root/f"synthetic-{invalid}.tar.gz"
                 synthetic_archive(path,planned,invalid)
                 with Archive(path) as a:
-                    _,v=inspect(a,planned)
+                    p,v=inspect(a,planned)
                 self.assertEqual(v["archival_candidate"],not invalid,v)
                 self.assertEqual(v["upstream_verdict"],"OK")
+                self.assertEqual(v["replay_verdict"],"OK")
+                self.assertEqual(v["profile_completeness"],"complete")
                 self.assertEqual(v["independent"]["consistency"],"invalid" if invalid else "consistent")
-                print("synthetic archive",invalid,v["independent"]["issues"])
+                self.assertEqual(v["sample_differences"][0]["sample_wall_ns"],p["samples"][0]["counters"]["profile_unix_ns"])
+                print("synthetic upstream replay",invalid,v["independent"]["issues"])
+
+    def test_profile_regressions(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            planned=fixture_plan(root)
+            base=synthetic_files(planned)
+            p="raw/node-1/"+"0"*32+"/server/"
+            def remove_endpoint(fs):
+                rows=fs[p+"profile-threads.jsonl"].splitlines()
+                fs[p+"profile-threads.jsonl"]="\n".join(rows[:-2]+rows[-1:])
+            def missing_main(fs):
+                rows=[json.loads(l) for l in fs[p+"profile-threads.jsonl"].splitlines()]
+                rows[-2]["threads"]=[dict(tid=102,start_ticks=1,cpu_ticks=1,name="other")]
+                fs[p+"profile-threads.jsonl"]="\n".join(json.dumps(v) for v in rows)
+            for label,mutate,replay,profile in (
+                ("missing endpoint",remove_endpoint,"FAILED",False),
+                ("missing main identity",missing_main,"FAILED",False),
+                ("one queue sample",lambda fs:fs.update({p+"node.log":fs[p+"node.log"].splitlines()[0]+"\n"}),"FAILED",False),
+                ("untimed queue sample",lambda fs:fs.update({p+"node.log":re.sub(r"profile_unix_ns=\d+ ","",fs[p+"node.log"],count=1)}),"FAILED",False),
+                ("missing profile-complete",lambda fs:fs.pop(p+"profile-complete"),"FAILED",False),
+                ("server ERROR",lambda fs:fs.update({p+"node.log":fs[p+"node.log"]+"ERROR synthetic diagnostic\n"}),"FAILED",True),
+                ("bad server exit",lambda fs:fs.update({p+"exit":"70"}),"OK",True),
+                ("missing server exit",lambda fs:fs.pop(p+"exit"),"OK",True)):
+                files=dict(base); mutate(files)
+                path=root/(label.replace(" ","-")+".tar.gz")
+                archive_files(path,files)
+                with Archive(path) as a:
+                    private,shared=inspect(a,planned)
+                self.assertEqual(shared["upstream_verdict"],"OK")
+                self.assertEqual(shared["replay_verdict"],replay)
+                self.assertEqual(shared["profile_completeness"]=="complete",profile)
+                self.assertEqual(shared["independent"]["consistency"],"consistent")
+                self.assertFalse(shared["archival_candidate"],label)
+                if label=="untimed queue sample":
+                    self.assertIsNone(shared["sample_differences"][0]["sample_wall_ns"])
+                print(label,"recorded OK;",replay,shared["profile_completeness"],shared["fidelity_issues"],shared["profile_issues"])
 
     def test_archive_unsafe(self):
         with tempfile.TemporaryDirectory() as td:
@@ -250,35 +344,54 @@ class ArchiveTests(unittest.TestCase):
                     Archive(p)
 
 
-
 class PairTests(unittest.TestCase):
-    def test_pair_binary_and_order(self):
+    def test_pair_without_hashes_and_contradictions(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            binary={str(n):"a"*64 for n in (1,2,3)}
+            planned=fixture_plan(root)
             for i,name in enumerate(("A","A-prime")):
                 d=root/name
-                (d/"host").mkdir(parents=True)
-                shared=dict(archival_candidate=True,case={"seed":2026},block=0,
-                            raw_sha256=str(i)*64,proposed_order=["A","A-prime"],binary_hashes=binary,
-                            independent=dict(summary=dict(client_observed_goodput=10)))
-                private=dict(trial_id=str(i),cluster_id=i,topology={"synthetic":True},
-                             inventory={str(n):{"boot_id":str(n)} for n in (1,2,3,4,6,7,8)})
-                host={str(n):dict(boot_id=str(n),python="synthetic",executable_sha256="c"*64,
-                                  stdlib_sha256="d"*64,env={},sys_path=[],matches_pin=True,
-                                  binary_sha256=binary.get(str(n))) for n in (1,2,3,4,6,7,8)}
-                for file,data in (("shareable.json",shared),("private.json",private),
-                                  ("invocation.json",dict(exit=0,arm=name,begin_ns=2*i,end_ns=2*i+1)),
-                                  ("host/private-host-fingerprints.json",host)):
+                (d/"analysis").mkdir(parents=True)
+                ep=1800000000000000000+i*100*10**9
+                path=d/"run.tar.gz"
+                synthetic_archive(path,planned,trial=str(i)*32,cluster_id=i+123,epoch=ep)
+                with Archive(path) as ar:
+                    private,shared=inspect(ar,planned)
+                private.update(archive_path=str(path),plan_path=str(d/"plan.json"),analysis_revision="synthetic-revision")
+                shared["analysis_revision"]="synthetic-revision"
+                invocation=dict(stage="e0",arm=name,block=0,exit=0,begin_ns=ep-10**9,end_ns=ep+20*10**9,
+                    run_dir=str(d/"run"),archive_path=str(path),infra_revision="synthetic-revision",server_revision=planned["server"],
+                    argv=["dummy","--out",str(d/"run"),"--suite",str(d/"suite.json"),"--topology",str(d/"topology.json")])
+                for file,data in (("analysis/shareable.json",shared),("analysis/private.json",private),
+                                  ("invocation.json",invocation),("plan.json",planned)):
                     (d/file).write_text(json.dumps(data))
             first,second=root/"A",root/"A-prime"
             self.assertFalse(compare(first,second)["issues"])
-            self.assertIn("actual order",compare(second,first)["issues"])
-            data=read(second/"shareable.json")
-            data["binary_hashes"]["2"]="b"*64
-            (second/"shareable.json").write_text(json.dumps(data))
-            self.assertIn("per-host binary identity",compare(first,second)["issues"])
-            print("synthetic pair: binary mismatch and reversed order detected")
+            print("valid E0 pair without binary hashes or deployment fingerprints")
+            # Optional metadata differs; does not prevent a full-workflow comparison.
+            path=second/"analysis/shareable.json"
+            data=read(path)
+            data["binary_hashes"]={"1":"b"*64}
+            path.write_text(json.dumps(data))
+            self.assertFalse(compare(first,second)["issues"])
+            for target,mutation,label in (
+                ("invocation.json",lambda d:d.pop("end_ns"),"missing end"),
+                ("invocation.json",lambda d:d.update(begin_ns=1),"overlapping executions"),
+                ("invocation.json",lambda d:d["argv"].__setitem__(2,"unrelated"),"changed output"),
+                ("analysis/private.json",lambda d:d["manifest"].update(trial_id="9"*32),"contradictory embedded trial"),
+                ("analysis/private.json",lambda d:d["plan"]["case"].update(seed=1),"changed plan"),
+                ("analysis/shareable.json",lambda d:d.update(analysis_revision="different"),"changed analysis revision"),
+                ("analysis/private.json",lambda d:d["inventory"]["1"].update(boot_id="unrelated"),"changed inventory"),
+                ("analysis/shareable.json",lambda d:d.update(collection_success=False),"failed collection"),
+                ("analysis/shareable.json",lambda d:d.update(replay_verdict="FAILED"),"contrary replay")):
+                f=second/target
+                original=f.read_text()
+                d=json.loads(original); mutation(d); f.write_text(json.dumps(d))
+                self.assertTrue(compare(first,second)["issues"],label)
+                f.write_text(original)
+                print("pair rejects",label)
+            self.assertTrue(compare(second,first)["issues"])
+
 
 if __name__=="__main__":
     unittest.main(verbosity=2)

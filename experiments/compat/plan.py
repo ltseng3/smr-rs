@@ -1,7 +1,6 @@
-"""I1.1 offline-only planner. No deployment or remote calls."""
+"""I1.2 offline-only planner. No deployment or remote calls."""
 import argparse
 import csv
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,36 +26,22 @@ def write(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
-def sha(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def git_revision(path, expected):
+    """Local clean checkout guard against accidental revision/worktree mix-ups."""
+    revision=subprocess.check_output(["git","-C",str(path),"rev-parse","HEAD"],text=True).strip()
+    require(revision==expected,"wrong local checkout revision")
+    require(not subprocess.check_output(["git","-C",str(path),"status","--porcelain","--untracked-files=all"],text=True),
+            "local checkout not clean")
+    return revision
 
 
-def interpreter():
-    import platform
-    return dict(version=sys.version, executable_sha256=sha(Path(sys.executable)),
-                implementation=platform.python_implementation(), platform=platform.platform())
-
-
-def verify(d):
-    # Git archive snapshots can be used offline, but all audited blobs must match.
-    if (d / ".git").exists():
-        require(subprocess.check_output(["git", "-C", str(d), "rev-parse", "HEAD"], text=True).strip()
-                == PINS["upstream"], "wrong upstream revision")
-        require(not subprocess.check_output(["git", "-C", str(d), "status", "--porcelain",
-                                              "--untracked-files=all"], text=True), "upstream not clean")
-    expected = {row[0] for row in PINS["tree"]}
-    for name, mode, blob, size in PINS["tree"]:
-        p = d / name
-        require(mode in ("100644", "100755") and not p.is_symlink(), "unexpected source file mode")
-        b = p.read_bytes()
-        actual = hashlib.sha1(f"blob {len(b)}\0".encode() + b).hexdigest()
-        require(len(b) == size and actual == blob, f"blob mismatch: {name}")
-    # Reject extra experiment imports that could shadow stdlib, including ignored files.
-    actual = {str(p.relative_to(d)) for p in (d / "experiments").rglob("*") if p.is_file()}
-    require(actual == {p for p in expected if p.startswith("experiments/")}, "extra/missing experiment files")
-    for name, digest in PINS["sha256"].items():
-        require(sha(d / name) == digest, f"sha256 mismatch: {name}")
+def verify(d, *, checkout=False):
+    # A cooperative operator uses the declared revision. Offline review may use
+    # a supplied source snapshot; actual PI stages require a clean Git checkout.
+    if checkout or (d/".git").exists():
+        git_revision(d,PINS["upstream"])
+    else:
+        require((d/"experiments/run.py").is_file(),"missing upstream source snapshot")
 
 
 def role_check(topo):
@@ -102,6 +87,8 @@ def plan(d, out, block, topology=None):
     topology = topology or d / "experiments/topologies/apt8_three_matched.json"
     topo = Topology.load(topology)
     role_check(topo)
+    import dataclasses
+    requested_topology=json.loads(json.dumps(dataclasses.asdict(topo)))
     out.mkdir(parents=True)
     suite = read(d / "experiments/suites/batch128.json")
     suite["consensus_batches"] = [128]
@@ -150,15 +137,13 @@ def plan(d, out, block, topology=None):
         c=dry(f"closed-{n}",out/"closed-sweep.json",("--total-clients",str(n)))
         require(c==dict(case,total_clients=n,inflight=n*64,max_inflight_per_replica=n//3*64,offered_ops_s=0), "closed case differs")
         closed_cases.append(c)
-    write(out/"planned.json", dict(schema="i1.plan.v1", status="planned-only", base=PINS["base"], server=PINS["upstream"],
-          benchmark_client=PINS["upstream"], controller=PINS["upstream"], launch_wrapper_sha256=PINS["sha256"]["experiments/run.py"],
-          modules_sha256={k:v for k,v in PINS["sha256"].items() if k.startswith("experiments/")},
-          lock_sha256=PINS["sha256"]["Cargo.lock"], local_interpreter=interpreter(), actual_host_interpreters=None,
-          build_command="cargo +1.99.1 build --locked --release --bin rabia-server", actual_binaries=None,
+    write(out/"planned.json", dict(schema="i1.plan.v2", status="planned-only", base=PINS["base"], implementation_base=PINS["i1_1"], server=PINS["upstream"],
+          benchmark_client=PINS["upstream"], controller=PINS["upstream"], documentation=PINS["documentation"],
+          build_command="cargo +1.99.1 build --locked --release --bin rabia-server",
           block=block, proposed_order=["A","A-prime"] if block%2==0 else ["A-prime","A"], case=case,
-          proof=dict(profile="COMPAT",ledger_revision=PINS["base"],entry="VERIFICATION.md (foundation; donor context)",
+          proof=dict(profile="COMPAT",ledger_revision=PINS["documentation"],entry="VERIFICATION.md#upstream-evidence and #theorem-ledger (no fresh proof)",
                      end_to_end="open", applicable_donor_proof=None),
-          server_env=env, roles=dict(controller=4, replicas=[1,2,3], clients=[6,7,8]),
+          requested_topology=requested_topology, server_env=env, roles=dict(controller=4, replicas=[1,2,3], clients=[6,7,8]),
           client_plan=offsets, client_targets=targets, driver_seed=suite["seed"], server_seed=suite["seed"],
           worker_schedule=rows, totals=totals, full_enqueue_bytes=16*totals["measured_ops"]+5*totals["measured_groups"],
           gates=dict(clock_bound_ms=100,phase_late_ms=100,epoch_lead_s=5,measurement_relative_s=[4,14],

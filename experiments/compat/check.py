@@ -7,13 +7,15 @@ import math
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
+import copy
+import tempfile
+import sys
 
-from plan import PINS, read, require, sha, write, GOLD
+from plan import PINS, read, require, write, GOLD, verify
 
 COUNTS = ("scheduled","sent","sent_groups","unsent","pacing_missed","pool_missed",
           "pre_send_failed","completed","reads","writes","late","rejected","unknown",
           "sent_wire_bytes","received_wire_bytes","errors","start_late_ns","drain_ns","max_dispatch_lag_ns")
-HEX = re.compile(r"[a-f0-9]{64}\Z")
 
 
 def posint(x):
@@ -107,6 +109,10 @@ def reconcile(case, records, expected, trial, start, schedule):
             hi=min(r["rejected"],r["sent_groups"])
             receipt=r["received_wire_bytes"]
             test(3*(normal+lo)<=receipt<=11*normal+3*hi,"received_wire_bounds")
+            if r["rejected"]==0:
+                test((receipt-3*normal)%8==0,"received_wire_congruence")
+            # With refusals the group count is not observed. Do not pretend
+            # there is a unique normal-frame size mix.
         issues.extend(f"host {n}: {b}" for b in bad)
         if not bad:
             hist.update(h)
@@ -183,16 +189,47 @@ class Archive:
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON")))
 
 
+def replay_summary(raw_files, manifest, topo):
+    """Use the actual D summarizer on disposable copies, never on archived files.
+
+    Reset controller/collection errors in the replay to expose raw contradictions;
+    the original errors/cleanup/collection status remain separate eligibility gates.
+    """
+    from run import summarize_case
+    from cluster import Topology
+    restored=copy.deepcopy(manifest)
+    for k in ("errors","collection_errors","cleanup_errors"):
+        restored[k]=[]
+    with tempfile.TemporaryDirectory(prefix="i12-replay-") as tmp:
+        root=Path(tmp)
+        result=root/"replay"
+        result.mkdir()
+        for name,contents in raw_files.items():
+            p=root/name
+            require(root in p.resolve().parents,"invalid raw path")
+            p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_text(contents)
+        row=summarize_case(Topology.from_doc(topo[0]),result,restored,root,{})
+        profile={p.name:p.read_text() for p in result.glob("profile*") if p.is_file()}
+    return row,restored,profile
+
+
 def inspect(archive, plan):
     validation=[]
     missing=[]
     private={}
+    raw_files={}
+    profile_issues=[]
+    sampler_cpus={}
     def note(ok,code):
         if not ok:
             validation.append(code)
     def get(path, kind="json"):
         try:
-            return getattr(archive,kind)(path)
+            value=getattr(archive,kind)(path)
+            if kind=="text" and path.startswith("raw/"):
+                raw_files[path]=value
+            return value
         except (ValueError,KeyError,TypeError,UnicodeError,OSError):
             missing.append(path)
             return None
@@ -214,13 +251,28 @@ def inspect(archive, plan):
     suite=get("suite.json")
     topo=get("topology.json")
     inventory=get("inventory.json")
-    binaries=get("binary-hashes.json")
+    # Informational only, not a measurement gate under D11.
+    try:
+        binaries=archive.json("binary-hashes.json")
+    except (ValueError,KeyError,TypeError,OSError,UnicodeError):
+        binaries=None
+    requested=get("topology-requested.json")
+    note(requested==[plan["requested_topology"]],"requested topology differs from plan")
     note(isinstance(source,dict) and source.get("commit")==PINS["upstream"] and source.get("controller")==4
          and source.get("clock_tolerance_ms")==100,"source identity")
     expected_suite=dict(read(GOLD/"cap128-only.json"), repetitions=1, seed=case["seed"],queue_capacity=65536)
     note(suite==expected_suite,"resolved suite")
     note(isinstance(topo,list) and len(topo)==1 and topo[0].get("replicas")==[1,2,3] and topo[0].get("clients")==[6,7,8]
          and topo[0].get("controller_node_id")==4,"topology")
+    if isinstance(topo,list) and len(topo)==1 and isinstance(requested,list) and len(requested)==1:
+        t,q=topo[0],requested[0]
+        note(all(t.get(k)==q.get(k) for k in ("replicas","clients","controller_node_id","peer_port","client_port","ssh_user")),"resolved topology role/ports")
+        resolved={n["id"]:n for n in t["nodes"]}
+        wanted={n["id"]:n for n in q["nodes"]}
+        note(resolved.keys()==wanted.keys() and all(
+             resolved[n].get("role")==v.get("role") and resolved[n].get("ssh_host")==v.get("ssh_host")
+             and (v.get("tcp_ip")=="auto" or resolved[n].get("tcp_ip")==v.get("tcp_ip"))
+             for n,v in wanted.items()),"resolved topology mapping")
     role_ids={"1","2","3","6","7","8"}
     expected_raw={f"raw/node-{n}/{trial}/"+("client" if n in {"6","7","8"} else "server") for n in role_ids}
     actual_raw={"/".join(p.split("/")[:4]) for p in archive.paths() if p.startswith("raw/") and len(p.split("/"))>=4}
@@ -229,12 +281,20 @@ def inspect(archive, plan):
     if isinstance(inventory,dict) and all(isinstance(v,dict) for v in inventory.values()):
         boots=[v.get("boot_id") for v in inventory.values()]
         note(all(isinstance(b,str) and b for b in boots) and len(set(boots))==7,"distinct boots")
-        for n in role_ids:
+        for n in role_ids|{"4"}:
             r=inventory.get(n,{})
+            node=next((v for v in topo[0]["nodes"] if str(v["id"])==n),{}) if isinstance(topo,list) and topo else {}
+            note(all(isinstance(r.get(k),str) and r[k] for k in ("hostname","cpu_info","uname","data_interface","data_link_type")),"hardware inventory "+n)
+            note(bool(node) and r.get("tcp_ip")==node.get("tcp_ip") and r.get("ssh_host")==node.get("ssh_host"),"inventory mapping "+n)
+            if n=="4":
+                continue
             cpus=r.get("server_cpus" if n in {"1","2","3"} else "client_cpus")
             note(isinstance(cpus,list) and all(posint(v) for v in cpus) and len(set(cpus))==(8 if n in {"1","2","3"} else 6),"CPU placement "+n)
-    binary_ok=isinstance(binaries,dict) and set(binaries)=={"1","2","3"} and all(isinstance(v,str) and HEX.fullmatch(v) for v in binaries.values())
-    note(binary_ok,"binary hashes")
+            if n in {"1","2","3"}:
+                profile_cpus=r.get("profile_cpus")
+                note(isinstance(profile_cpus,list) and len(profile_cpus)<=1 and all(posint(v) for v in profile_cpus)
+                     and isinstance(cpus,list) and not set(profile_cpus)&set(cpus),"sampler allocation "+n)
+                note(isinstance(r.get("rust"),str) and bool(r["rust"]),"toolchain "+n)
     for node in (1,2,3):
         get(f"build-{node}.log","text")
     bounds=manifest.get("clock_offset_bounds_ns")
@@ -261,7 +321,7 @@ def inspect(archive, plan):
         else:
             note(False,"cluster config format")
     remote_folder=manifest.get("remote_folder")
-    note(isinstance(remote_folder,str) and remote_folder.endswith("/runs/"+trial),"remote trial folder")
+    note(isinstance(source,dict) and isinstance(source.get("remote_dir"),str) and remote_folder==source["remote_dir"]+"/runs/"+trial,"remote trial folder")
     for node in [1,2,3,6,7,8]:
         role="client" if node>=6 else "server"
         path=f"raw/node-{node}/{trial}/{role}/"
@@ -315,20 +375,44 @@ def inspect(archive, plan):
             note(conf is not None and conf==cluster,f"cluster config {node}")
             gate=get(path+"profile-window.json")
             note(gate=={"begin_ns":begin,"duration_ns":case["duration_seconds"]*10**9},f"profile gate {node}")
-            get(path+"profile-complete","text")
+            marker=get(path+"profile-complete","text")
             prof=get(path+"profile-threads.jsonl","text")
+            if marker is None or prof is None or gate!={"begin_ns":begin,"duration_ns":case["duration_seconds"]*10**9}:
+                profile_issues.append(f"node {node} missing profile files or gate")
             if prof is not None:
                 try:
-                    entries=[json.loads(l) for l in prof.splitlines()]
-                    note(bool(entries) and entries[0].get("begin_ns")==begin and entries[0].get("duration_ns")==10**10 and any("sampler_cpu_ns" in e for e in entries),"profile coverage "+str(node))
-                except (ValueError,TypeError,AttributeError):
-                    note(False,"profile format "+str(node))
+                    meta=json.loads(prof.splitlines()[0])
+                    cpus=meta["sampler_cpus"]
+                    inv=inventory.get(str(node),{}) if isinstance(inventory,dict) else {}
+                    assigned=inv.get("profile_cpus",[])
+                    if not (isinstance(cpus,list) and cpus and all(posint(v) for v in cpus)
+                            and len(cpus)==len(set(cpus)) and (not assigned or cpus==assigned)):
+                        profile_issues.append(f"node {node} sampler affinity")
+                    else:
+                        sampler_cpus[str(node)]=cpus
+                except (ValueError,KeyError,TypeError,IndexError):
+                    profile_issues.append(f"node {node} profile metadata")
+            # D's profiler catches controlled SIGTERM and exits 0; an elapsed
+            # watchdog (124), crash or missing exit is not a successful stop.
+            note(exits[str(node)]==0,f"server exit {node}")
             if log is not None:
+                note(not any(line.startswith("ERROR ") for line in log.splitlines()),f"server error {node}")
                 for idx,line in enumerate(log.splitlines()):
                     if line.startswith("rabia_stats "):
                         v={k:int(n) for k,n in re.findall(r"(\w+)=(\d+)",line)}
                         note(v.get("replica")==node-1,f"sample replica {node}")
-                        samples.append(dict(node=node,log_line=idx,sample_wall_ns=None,counters=v,differences=sample_differences(v)))
+                        samples.append(dict(node=node,log_line=idx,sample_wall_ns=v.get("profile_unix_ns"),counters=v,differences=sample_differences(v)))
+    replay,replay_manifest,replay_profiles=None,None,None
+    try:
+        replay,replay_manifest,replay_profiles=replay_summary(raw_files,manifest,topo)
+        profile_issues += [e for e in replay_manifest["errors"] if "thread profile:" in e or "queue profile:" in e]
+        if replay.get("status")=="OK" and manifest.get("summary",{}).get("status")=="OK":
+            # Full recorded summary vs replay; numeric round-trip is lossless
+            # for D's JSON; no attempt to authenticate the artifact.
+            note(replay==manifest["summary"],"recorded upstream summary differs from replay")
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError,ZeroDivisionError,OverflowError) as exc:
+        profile_issues.append("upstream replay unavailable")
+        private["replay_exception"]=str(exc)
     copied=get(folder+"/client-results.json")
     note(copied==records,"raw RESULT differs from client-results")
     expected={int(n):v[1] for n,v in plan["client_plan"].items()}
@@ -344,25 +428,31 @@ def inspect(archive, plan):
             note(k in u and u[k]==derived[k],f"upstream summary discrepancy {k}")
         rate=u.get("ops_per_second")
         note(type(rate) in (int,float) and math.isclose(rate,derived["client_observed_goodput"],rel_tol=1e-12),"upstream goodput discrepancy")
-    private.update(manifest=manifest,source=source,inventory=inventory,topology=topo,role_configs=role_configs,
+    replay_status=replay.get("status") if isinstance(replay,dict) else None
+    profile_ok=not profile_issues and replay is not None
+    private.update(replay_manifest=replay_manifest,replay_profiles=replay_profiles,profile_issues=profile_issues,
+                   sampler_cpus=sampler_cpus,plan=plan,manifest=manifest,source=source,inventory=inventory,topology=topo,role_configs=role_configs,
                    exits=exits,binaries=binaries,missing_paths=missing,samples=samples,failures=failures,
                    role_commands=role_commands,cluster_id=cluster_id,trial_id=trial,
                    build_command=plan["build_command"],counter_ownership="installed: sum lane controller stats; merged: progress atomic; applied: application metric atomic; relaxed asynchronous reads")
     eligible=(upstream=="OK" and manifest.get("valid") is True and manifest.get("execution_complete") is True
               and report["consistency"]=="consistent" and not validation and not missing
+              and replay_status=="OK" and profile_ok
               and all(v==[] for v in failures.values()))
-    # E0 comparison additionally requires peer arm, actual interpreter fingerprints, mapping, order,
-    # binary equality and PI-defined policy. Never issue an unconditional performance verdict.
-    shared=dict(schema="i1.analysis.v1",upstream_verdict=upstream if upstream in ("OK","FAILED") else None,
+    shared=dict(schema="i1.analysis.v2",upstream_verdict=upstream if upstream in ("OK","FAILED") else None,
+                replay_verdict=replay_status,profile_completeness="complete" if profile_ok else "incomplete or unavailable",
+                profile_issues=[e.split(":")[0] for e in profile_issues],
                 independent=report, workload_fidelity="checks_passed" if not validation and not missing else "unestablished",
                 fidelity_issues=validation, missing_observations=len(missing),
                 upstream_failure_counts={k:len(v) if isinstance(v,list) else None for k,v in failures.items()},
-                archival_candidate=eligible, E0_eligibility="pending paired and host evidence" if eligible else "not established",
+                archival_candidate=eligible, E0_eligibility="pending matched pair" if eligible else "not established",
                 case=case, block=plan["block"], proposed_order=plan["proposed_order"], proof=plan["proof"],
-                actual_host_interpreters=None, actual_order=None, warm_residual=None, clean_final_snapshot=None,
+                trial_id=trial,cluster_id=cluster_id,execution_complete=manifest.get("execution_complete") is True,
+                cleanup_success=failures["cleanup_errors"]==[],collection_success=failures["collection_errors"]==[] and not missing,
+                warm_residual=None, clean_final_snapshot=None,
                 clock_bounds_ns=bounds if isinstance(bounds,dict) and set(bounds)==role_ids and all(bound_ok(b) for b in bounds.values()) else None,
-                exits=exits, binary_hashes=binaries if binary_ok else None,
-                sample_differences=[dict(node=s["node"],log_line=s["log_line"],sample_wall_ns=None,
+                exits=exits, binary_hashes=binaries if isinstance(binaries,dict) and all(k in ("1","2","3") and isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) for k,v in binaries.items()) else None,
+                sample_differences=[dict(node=s["node"],log_line=s["log_line"],sample_wall_ns=s["sample_wall_ns"],
                                          differences=s["differences"]) for s in samples],
                 observation_note="received/enqueued application bytes, not NIC; observed success, not validated KV behavior")
     return private,shared
@@ -370,22 +460,25 @@ def inspect(archive, plan):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--donor",type=Path,required=True)
+    p.add_argument("--infra-revision",required=True,help="declared analysis revision")
     p.add_argument("--archive",type=Path,required=True)
     p.add_argument("--plan",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
     a=p.parse_args()
     require(a.archive.resolve()!=a.out.resolve(),"output must differ from raw")
     a.out.mkdir(parents=True,mode=0o700)
-    digest=sha(a.archive)
+    verify(a.donor.resolve())
+    sys.path.insert(0,str(a.donor.resolve()/"experiments"))
     try:
         with Archive(a.archive) as archive:
             private,shared=inspect(archive,read(a.plan))
     except (ValueError,KeyError,TypeError,AttributeError,IndexError,OverflowError,tarfile.TarError,OSError) as e:
         private=dict(error=str(e))
-        shared=dict(schema="i1.analysis.v1",upstream_verdict=None,independent=dict(consistency="unestablished"),
+        shared=dict(schema="i1.analysis.v2",upstream_verdict=None,independent=dict(consistency="unestablished"),
                     workload_fidelity="unestablished", archival_candidate=False,E0_eligibility="not established")
-    require(sha(a.archive)==digest,"archive changed during read")
-    shared.update(raw_sha256=digest,analysis_code_sha256=sha(Path(__file__)),plan_sha256=sha(a.plan))
+    private.update(archive_path=str(a.archive.resolve()),plan_path=str(a.plan.resolve()),analysis_revision=a.infra_revision)
+    shared["analysis_revision"]=a.infra_revision
     write(a.out/"private.json",private)
     write(a.out/"shareable.json",shared)
     print(shared["E0_eligibility"])

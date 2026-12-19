@@ -1,7 +1,12 @@
-"""Offline E0 pairing gate. Does not choose scientific thresholds or exclude failures."""
+"""Offline E0 gate: ordinary trial records, not deployment authentication."""
 import argparse
+import json
+import math
 from pathlib import Path
-from plan import read,write
+from plan import PINS, read
+from check import Archive, posint
+
+HOSTS={"1","2","3","4","6","7","8"}
 
 
 def compare(a,b):
@@ -9,37 +14,90 @@ def compare(a,b):
     def test(ok,reason):
         if not ok:
             issues.append(reason)
-    x,y=[read(d/"shareable.json") for d in (a,b)]
-    px,py=[read(d/"private.json") for d in (a,b)]
-    ox,oy=[read(d/"invocation.json") for d in (a,b)]
-    hx,hy=[read(d/"host"/"private-host-fingerprints.json") for d in (a,b)]
-    test(x.get("archival_candidate") and y.get("archival_candidate"),"archive candidate")
-    test(x.get("case")==y.get("case") and x.get("block")==y.get("block"),"case/seed/block")
-    test(x.get("raw_sha256")!=y.get("raw_sha256"),"distinct raw artifacts")
-    test(px.get("trial_id") is not None and py.get("trial_id") is not None and px["trial_id"]!=py["trial_id"],"distinct trials")
-    test(px.get("cluster_id") is not None and py.get("cluster_id") is not None and px["cluster_id"]!=py["cluster_id"],"distinct clusters")
-    test(ox.get("exit")==oy.get("exit")==0,"controller exits")
-    test([ox.get("arm"),oy.get("arm")]==x.get("proposed_order") and ox.get("end_ns",0)<=oy.get("begin_ns",0),"actual order")
-    test(px.get("topology") is not None and px.get("topology")==py.get("topology"),"same role mapping")
-    test(x.get("binary_hashes") is not None and x.get("binary_hashes")==y.get("binary_hashes"),"per-host binary identity")
-    for n in ("1","2","3","4","6","7","8"):
-        u,v=hx.get(n,{}),hy.get(n,{})
-        for field in ("boot_id","python","executable_sha256","stdlib_sha256","env","sys_path"):
-            test(field in u and field in v and u[field]==v[field],f"host {n} {field}")
-        ix,iy=px.get("inventory") or {},py.get("inventory") or {}
-        for field in ("boot_id","server_cpus","client_cpus","profile_cpus","rust","cpu_info","data_interface"):
-            test(ix.get(n,{}).get(field)==iy.get(n,{}).get(field),f"host {n} placement {field}")
-        if n!="4":
-            test(u.get("matches_pin") is True and v.get("matches_pin") is True,f"host {n} staged files")
-        if n in ("1","2","3"):
-            test(u.get("binary_sha256")==v.get("binary_sha256")== (x.get("binary_hashes") or {}).get(n) and u.get("binary_sha256") is not None,f"host {n} binary postcheck")
-    sx=x.get("independent",{}).get("summary") or {}
-    sy=y.get("independent",{}).get("summary") or {}
-    return dict(schema="i1.e0-pair.v1",block=x.get("block"),actual_order=[ox.get("arm"),oy.get("arm")],
-                arm_raw_sha256=[x.get("raw_sha256"),y.get("raw_sha256")],issues=issues,
-                matching_gate="passed; PI comparison policy and calibration pending" if not issues else "not established",
-                arm_summaries=[sx,sy], ratio_second_over_first=(sy["client_observed_goodput"]/sx["client_observed_goodput"]
-                    if not issues and sx.get("client_observed_goodput",0)>0 and sy.get("client_observed_goodput",0)>0 else None))
+    arms=[]
+    for label,d in (("first",a),("second",b)):
+        try:
+            x=read(d/"analysis/shareable.json")
+            p=read(d/"analysis/private.json")
+            o=read(d/"invocation.json")
+            planned=read(d/"plan.json")
+            m=p["manifest"]
+            trial=m["trial_id"]
+            raw=d/"run.tar.gz"
+            # Ordinary path and ID association; no digest or file identity proof.
+            with Archive(raw) as ar:
+                names=[n for n in ar.paths() if n.count("/")==1 and n.endswith("/manifest.json")]
+                test(len(names)==1 and ar.json(names[0])==m,label+" raw manifest")
+                if len(names)==1:
+                    conf=ar.text(names[0].rsplit("/",1)[0]+"/cluster.conf").splitlines()
+                    test(int(conf[0])==p.get("cluster_id") and int(conf[1])==m["case"]["seed"],label+" raw cluster/seed")
+                test(ar.json("source.json")==p["source"] and ar.json("inventory.json")==p["inventory"]
+                     and ar.json("topology.json")==p["topology"],label+" raw run records")
+            test(o["stage"]=="e0" and o["exit"]==0,label+" invocation")
+            test(o.get("run_dir")==str((d/"run").resolve()) and o.get("archive_path")==str(raw.resolve())
+                 and p.get("archive_path")==str(raw.resolve()) and p.get("plan_path")==str((d/"plan.json").resolve()),label+" paths")
+            argv=o["argv"]
+            test(argv.count("--out")==1 and argv[argv.index("--out")+1]==o["run_dir"]
+                 and argv.count("--suite")==1 and argv[argv.index("--suite")+1]==str((d/"suite.json").resolve())
+                 and argv.count("--topology")==1 and argv[argv.index("--topology")+1]==str((d/"topology.json").resolve()),label+" invocation paths")
+            begin,end=o.get("begin_ns"),o.get("end_ns")
+            epoch=m.get("start_ns")
+            test(all(posint(v) and v>0 for v in (begin,end,epoch)) and begin<=epoch<epoch+14*10**9<=end,label+" invocation times")
+            test(o.get("infra_revision") and o["infra_revision"]==x.get("analysis_revision")==p.get("analysis_revision"),label+" analysis revision")
+            test(o.get("server_revision")==PINS["upstream"]==p["source"].get("commit"),label+" source revision")
+            test(planned==p.get("plan") and planned["case"]==m.get("case")==x.get("case")
+                 and planned["block"]==x.get("block")==o.get("block")
+                 and planned["proposed_order"]==x.get("proposed_order"),label+" plan/workload")
+            test(bool(trial) and trial==p.get("trial_id")==x.get("trial_id")
+                 and all(p["role_configs"][n].get("trial_id")==trial for n in ("6","7","8"))
+                 and p.get("cluster_id") is not None and p["cluster_id"]==x.get("cluster_id"),label+" trial identities")
+            test(x.get("archival_candidate") is True and x.get("upstream_verdict")==x.get("replay_verdict")=="OK"
+                 and x.get("profile_completeness")=="complete" and x.get("independent",{}).get("consistency")=="consistent"
+                 and all(x.get(k) is True for k in ("execution_complete","cleanup_success","collection_success"))
+                 and m.get("valid") is True and m.get("execution_complete") is True
+                 and all(m.get(k)==[] for k in ("errors","collection_errors","cleanup_errors")),label+" measurement/collection")
+            summary=x["independent"]["summary"]
+            test(isinstance(summary,dict) and posint(summary.get("completed"))
+                 and summary.get("client_observed_goodput")==summary["completed"]/planned["case"]["duration_seconds"],label+" summary")
+            test(all(k in summary and k in m["summary"] and summary[k]==m["summary"][k]
+                     for k in ("completed","late","rejected","unknown","unsent","p50_ms","p95_ms","p99_ms"))
+                 and math.isclose(summary["client_observed_goodput"],m["summary"]["ops_per_second"],rel_tol=1e-12),label+" recorded summary")
+            test(set(p["inventory"])==HOSTS and set(p["sampler_cpus"])=={"1","2","3"},label+" inventory and sampler coverage")
+            for n in HOSTS:
+                inv=p["inventory"][n]
+                test(all(isinstance(inv.get(k),str) and inv[k] for k in ("hostname","boot_id","cpu_info","uname","tcp_ip","ssh_host","data_interface","data_link_type")),label+" host "+n)
+                if n in {"1","2","3"}:
+                    test(len(inv.get("server_cpus",[]))==8 and isinstance(inv.get("profile_cpus"),list) and bool(inv.get("rust")),label+" replica placement "+n)
+                if n in {"6","7","8"}:
+                    test(len(inv.get("client_cpus",[]))==6,label+" client placement "+n)
+            arms.append((x,p,o,planned))
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
+            issues.append(label+" missing or malformed essential record ("+type(exc).__name__+")")
+    summaries=[x[0]["independent"]["summary"] for x in arms]
+    if len(arms)==2 and not issues:
+        x,px,ox,pl=arms[0]
+        y,py,oy,pr=arms[1]
+        test(pl==pr,"same planned configuration/seed")
+        test(ox["infra_revision"]==oy["infra_revision"],"same analysis revision")
+        test(x["trial_id"]!=y["trial_id"] and x["cluster_id"]!=y["cluster_id"],"distinct trials/clusters")
+        test(ox["run_dir"]!=oy["run_dir"] and px["manifest"]["remote_folder"]!=py["manifest"]["remote_folder"],"distinct run paths")
+        test([ox["arm"],oy["arm"]]==pl["proposed_order"] and posint(ox.get("end_ns")) and posint(oy.get("begin_ns"))
+             and ox["end_ns"]<=oy["begin_ns"],"recorded order and non-overlap")
+        test(px["topology"]==py["topology"] and px["sampler_cpus"]==py["sampler_cpus"],"same topology and sampler placement")
+        for n in HOSTS:
+            fields=("hostname","boot_id","tcp_ip","ssh_host","data_interface","data_link_type","uname")
+            if n in {"1","2","3"}:
+                fields+=("server_cpus","profile_cpus","rust")
+            if n in {"6","7","8"}:
+                fields+=("client_cpus",)
+            test(all(px["inventory"][n].get(k)==py["inventory"][n].get(k) for k in fields),"host placement "+n)
+    ratio=None
+    if not issues and len(summaries)==2 and all(s["client_observed_goodput"]>0 for s in summaries):
+        ratio=summaries[1]["client_observed_goodput"]/summaries[0]["client_observed_goodput"]
+    return dict(schema="i1.e0-pair.v2",block=arms[0][0]["block"] if arms else None,
+                actual_order=[r[2]["arm"] for r in arms],trial_ids=[r[0]["trial_id"] for r in arms],
+                issues=issues,matching_gate="matched; PI reporting policy pending" if not issues else "not established",
+                arm_summaries=summaries,ratio_second_over_first=ratio)
 
 
 if __name__=="__main__":
@@ -49,11 +107,10 @@ if __name__=="__main__":
     p.add_argument("--out",type=Path,required=True)
     a=p.parse_args()
     try:
-        result=compare(a.first,a.second)
-    except (OSError,ValueError,KeyError,TypeError,AttributeError):
-        result=dict(schema="i1.e0-pair.v1",matching_gate="not established",issues=["missing or malformed paired evidence"])
+        result=compare(a.first.resolve(),a.second.resolve())
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError):
+        result=dict(schema="i1.e0-pair.v2",matching_gate="not established",issues=["missing or malformed paired evidence"])
     with a.out.open("x") as f:
-        import json
         json.dump(result,f,indent=2)
         f.write("\n")
     print(result["matching_gate"])

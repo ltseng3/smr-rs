@@ -281,3 +281,63 @@ fn all_unknown_coin_zero_advances_with_empty() {
     );
     assert_eq!(r.coin(Phase(0), true).unwrap().status, Status::Stale);
 }
+
+#[test]
+fn majority_matches_all_representable_memberships() {
+    for n in 0..=u16::MAX {
+        if n.is_multiple_of(2) {
+            assert_eq!(Config::new(n), Err(Error::InvalidMembership));
+        } else {
+            let cfg = Config::new(n).unwrap();
+            assert_eq!(cfg.quorum(), usize::from(n).div_ceil(2));
+            assert_eq!(cfg.with_all_members(true).quorum(), cfg.quorum());
+        }
+    }
+}
+
+#[test]
+fn closed_proposal_row_treats_late_conflict_as_stale() {
+    let mut r = node(0, 7);
+    let c = Command::sample(7);
+    let step = r.receive(msg(1, Message::Proposal(c.clone()))).unwrap();
+    assert_eq!(
+        step.effects,
+        vec![Effect::Broadcast(state(0, Value::Command(c)))]
+    );
+    let late = r
+        .receive(msg(1, Message::Proposal(Command::sample(9))))
+        .unwrap();
+    assert_eq!(late.status, Status::Stale);
+    assert!(late.effects.is_empty());
+    assert!(!r.is_terminal());
+}
+
+#[test]
+fn deferred_state_is_counted_in_replay_order() {
+    let x = Command::sample(7);
+    let (mut r, _) = Replica::new(Config::new(5).unwrap(), PeerId(0), SLOT, x.clone()).unwrap();
+    // Earlier Empty would force Unknown if an arrival occupied a slot.
+    let early = msg(1, state(0, Value::Empty));
+    let later = msg(2, state(0, Value::Command(x.clone())));
+    for event in [early.clone(), later.clone()] {
+        assert_eq!(r.receive(event).unwrap().status, Status::Deferred);
+    }
+    for id in [2, 3] {
+        assert_eq!(
+            r.receive(msg(id, Message::Proposal(x.clone())))
+                .unwrap()
+                .status,
+            Status::Accepted
+        );
+    }
+    assert_eq!(r.receive(later.clone()).unwrap().status, Status::Accepted);
+    assert_eq!(r.receive(later).unwrap().status, Status::Duplicate);
+    let step = r
+        .receive(msg(3, state(0, Value::Command(x.clone()))))
+        .unwrap();
+    assert_eq!(
+        step.effects,
+        vec![Effect::Broadcast(vote(0, Vote::Known(Value::Command(x))))]
+    );
+    assert_eq!(r.receive(early).unwrap().status, Status::Stale);
+}

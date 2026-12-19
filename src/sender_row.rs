@@ -148,6 +148,17 @@ impl<T> SenderRow<T> {
         Record::Inserted
     }
 
+    /// Read the very threshold used by record and ready.
+    pub(crate) fn quorum(&self) -> (q:usize)
+        ensures q == self.threshold()
+    { self.q }
+
+    pub proof fn facts(&self)
+        requires self.well_formed()
+        ensures 0 < self.threshold() <= self.row().len(),
+            occupied(self.row()) == self.count() <= self.threshold()
+    {}
+
     pub fn entries(&self) -> (r:&[Option<T>])
         ensures r@==self.row()
     {

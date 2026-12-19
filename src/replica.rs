@@ -1,11 +1,11 @@
 use crate::quorum::Collector;
-use crate::rules::{
-    Command, ExactEq, Resolution, StateResolution, Uniform, Value, Vote, resolve_states,
-    resolve_votes, uniform,
-};
+use crate::rules::{Command, ExactEq, Resolution, StateResolution, Uniform, Value, Vote};
+use vstd::prelude::*;
 
+verus! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct PeerId(pub u16);
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Slot(pub u64);
 /// Zero-based phase, matching the V1 specification (paper starts at one).
@@ -58,6 +58,7 @@ impl Step {
         }
     }
 }
+verus! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidMembership,
@@ -69,6 +70,7 @@ pub enum Error {
     MissingCoinCandidate,
     PhaseExhausted,
 }
+}
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
@@ -76,6 +78,7 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+verus! {
 /// Static dense IDs [0,n); n must be positive odd. n=1 is useful for tests.
 /// The default is exact q=n-f=(n+1)/2. An experimental all-member
 /// mode deliberately gives up progress after a member stops responding.
@@ -85,8 +88,16 @@ pub struct Config {
     all_members: bool,
 }
 impl Config {
-    pub fn new(n: u16) -> Result<Self, Error> {
-        if n == 0 || n.is_multiple_of(2) {
+    pub closed spec fn size(self) -> nat { self.n as nat }
+    pub closed spec fn all(self) -> bool { self.all_members }
+
+    pub fn new(n: u16) -> (r: Result<Self, Error>)
+        ensures match r {
+            Ok(c) => n > 0 && n % 2 == 1 && c.size() == n && !c.all(),
+            Err(e) => e == Error::InvalidMembership && (n == 0 || n % 2 == 0),
+        }
+    {
+        if n % 2 != 1 {
             return Err(Error::InvalidMembership);
         }
         Ok(Self {
@@ -94,32 +105,56 @@ impl Config {
             all_members: false,
         })
     }
-    pub fn replicas(self) -> u16 {
+    pub fn replicas(self) -> (n: u16)
+        ensures n == self.size()
+    {
         self.n
     }
-    pub fn quorum(self) -> usize {
-        usize::from(self.n).div_ceil(2)
+    pub fn quorum(self) -> (q: usize)
+        ensures q == (self.size() + 1) / 2
+    {
+        // Quotient plus remainder avoids overflow even at u16::MAX.
+        (self.n / 2 + self.n % 2) as usize
     }
     /// Fault-free benchmark mode: require every member in each Weak-MVC row.
     /// Does not alter the majority used by the separate batch spreader.
-    pub fn with_all_members(mut self, enabled: bool) -> Self {
+    pub fn with_all_members(mut self, enabled: bool) -> (c: Self)
+        ensures c.size() == self.size(), c.all() == enabled
+    {
         self.all_members = enabled;
         self
     }
-    fn mvc_quorum(self) -> usize {
+    fn mvc_quorum(self) -> (q: usize)
+        ensures q == self.limit()
+    {
         if self.all_members {
-            usize::from(self.n)
+            self.n as usize
         } else {
             self.quorum()
         }
     }
-    fn contains(self, peer: PeerId) -> bool {
+    fn contains(self, peer: PeerId) -> (inside: bool)
+        ensures inside == (peer.0 < self.size())
+    {
         peer.0 < self.n
     }
-    fn collector<T: ExactEq>(self, id: PeerId, own: T) -> Result<Collector<T>, Error> {
-        Collector::new(usize::from(self.n), self.mvc_quorum(), id, own)
+    pub(crate) open spec fn limit(self) -> nat {
+        if self.all() { self.size() } else { (self.size() + 1) / 2 }
+    }
+
+    pub(crate) fn collector<T: ExactEq>(self, id: PeerId, own: T) -> (r: Result<Collector<T>, Error>)
+        ensures match r {
+            Ok(c) => c.valid() && c.view().len() == self.size() && c.threshold() == self.limit()
+                && c.history() == seq![(id, own)] && c.selected() == c.history()
+                && crate::quorum::represents(c.view(), c.selected()) && id.0 < self.size(),
+            Err(e) => e == Error::InvalidQuorum && id.0 >= self.size(),
+        }
+    {
+        Collector::new(self.n as usize, self.mvc_quorum(), id, own)
     }
 }
+
+} // verus!
 
 #[derive(Debug)]
 enum Stage {
@@ -351,34 +386,28 @@ impl Replica {
 
     fn enabled_action(&self) -> Result<Option<Action>, Error> {
         let action = match &self.stage {
-            Stage::Proposals(r) if r.ready() => {
-                match uniform(r.entries(), self.config.mvc_quorum()) {
-                    Uniform::Unanimous(command) => Action::State(Value::Command(command)),
-                    Uniform::Mixed => Action::State(Value::Empty),
-                    Uniform::InvalidQuorum => return Err(Error::InvalidQuorum),
-                }
-            }
-            Stage::States(r) if r.ready() => {
-                match resolve_states(r.entries(), self.config.mvc_quorum()) {
-                    StateResolution::Vote { vote, candidate } => Action::Vote { vote, candidate },
-                    StateResolution::Conflict => return Err(Error::ConflictingCandidates),
-                    StateResolution::InvalidQuorum => return Err(Error::InvalidQuorum),
-                }
-            }
+            Stage::Proposals(r) if r.ready() => match r.proposals() {
+                Uniform::Unanimous(command) => Action::State(Value::Command(command)),
+                Uniform::Mixed => Action::State(Value::Empty),
+                Uniform::InvalidQuorum => return Err(Error::InvalidQuorum),
+            },
+            Stage::States(r) if r.ready() => match r.states() {
+                StateResolution::Vote { vote, candidate } => Action::Vote { vote, candidate },
+                StateResolution::Conflict => return Err(Error::ConflictingCandidates),
+                StateResolution::InvalidQuorum => return Err(Error::InvalidQuorum),
+            },
             Stage::Votes {
                 received,
                 candidate,
-            } if received.ready() => {
-                match resolve_votes(received.entries(), self.config.mvc_quorum()) {
-                    Resolution::Decide(value) => Action::Decide(value),
-                    Resolution::Advance(value) => Action::Advance(value),
-                    Resolution::AllUnknown => {
-                        Action::Coin(candidate.clone().ok_or(Error::MissingCoinCandidate)?)
-                    }
-                    Resolution::Conflict => return Err(Error::ConflictingKnownVotes),
-                    Resolution::InvalidQuorum => return Err(Error::InvalidQuorum),
+            } if received.ready() => match received.votes() {
+                Resolution::Decide(value) => Action::Decide(value),
+                Resolution::Advance(value) => Action::Advance(value),
+                Resolution::AllUnknown => {
+                    Action::Coin(candidate.clone().ok_or(Error::MissingCoinCandidate)?)
                 }
-            }
+                Resolution::Conflict => return Err(Error::ConflictingKnownVotes),
+                Resolution::InvalidQuorum => return Err(Error::InvalidQuorum),
+            },
             _ => return Ok(None),
         };
         Ok(Some(action))

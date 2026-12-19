@@ -6,7 +6,7 @@ This document describes a target architecture. [ROADMAP.md](ROADMAP.md) records 
 
 ## Two tracks
 
-**Compatibility** keeps a selected donor binary and its extracted counterpart behaviorally comparable. Preserve client identity, queue bounds, lane mapping, batching, spreader setting, protocol thresholds, wire layout and reply point. Run both through Agent Infra's harness. Make structural changes independently measurable.
+**Compatibility** keeps a selected upstream server binary and its extracted counterpart behaviorally comparable. Preserve client identity, queue bounds, lane mapping, batching, spreader setting, protocol thresholds, wire layout and reply point. Run both through Agent Infra's harness. Make structural changes independently measurable.
 
 **Reference** gives all three engines the same data plane, service semantics and ordered reads. Introduce each change from compatibility separately. The first reference configuration serializes ordering per replica, with many slots over a run. Later configurations pipeline slots. Every run selects one immutable profile. No mixed-version cluster is required.
 
@@ -48,7 +48,7 @@ The diagram shows the reference data path. A decided NoOp needs no body. A reque
 | Catch-up | Gap detection, retransmission budget, retained replies and prefix drain | Reconstructing a Rabia phase or completing a higher Paxos ballot |
 | Runtime | Framing, connection ownership, backpressure, stats and client I/O | No protocol decisions delegated to the adapter |
 
-Keep concrete Rust types until actual reuse makes a shared interface clear. A practical first boundary is a single state owner accepting one event and producing bounded work. A verified enum dispatch or thin concrete wrappers can precede a generic API. Retain existing donor scheduling for the compatibility measurement.
+Keep concrete Rust types until actual reuse makes a shared interface clear. A practical first boundary is a single state owner accepting one event and producing bounded work. A verified enum dispatch or thin concrete wrappers can precede a generic API. Retain the upstream scheduling policy for the compatibility measurement.
 
 ```text
 input   = ClientBytes | PeerBytes | Tick | Coin | Credit | Resume
@@ -77,13 +77,15 @@ If C already holds X but has no choice evidence, asking for X again is insuffici
 
 ## Concurrency and resource accounting
 
-Use one logical log. With L lanes and one-based logical slot s, assign lane `(s-1) mod L` and local index `floor((s-1)/L)`. The inverse is `1 + L*index + lane` with checked bounds. Prove correspondence with any zero-based donor representation. Use the global slot in identity and randomness. A lane may make progress while an earlier slot blocks application. Track both rates.
+Use one logical log. With L lanes and one-based logical slot s, assign lane `(s-1) mod L` and local index `floor((s-1)/L)`. The inverse is `1 + L*index + lane` with checked bounds. Prove correspondence with any zero-based upstream representation. Use the global slot in identity and randomness. A lane may make progress while an earlier slot blocks application. Track both rates.
 
 Bound outstanding slots, queue bytes, partial frames, waiters, histories and work per turn. Separate capacity for control and repair so a stream of client requests cannot starve the earliest missing slot. Stop accepting new work before retained obligations exhaust their budget. Report when progress no longer applies. Reclamation needs a proof that no slow participant or retry still depends on the data.
 
 Start with one TCP/Tokio adapter and a serialized interface to each state owner. Offloading later introduces a ticket with a generation and input identity. Workers can return bytes or results only for an outstanding job. Completion cannot independently change the ordering decision or reply gate.
 
-## Donor map
+<a id="donor-map"></a>
+
+## Upstream source map
 
 Use pinned revisions from [the roadmap](ROADMAP.md#source-pins). These are candidate seams. Each extraction needs an actual call path, proof scope and measured comparison.
 
@@ -94,6 +96,6 @@ Use pinned revisions from [the roadmap](ROADMAP.md#source-pins). These are candi
 | [Staging](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/smr.rs#L533-L669) and [decision cleanup](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/smr.rs#L1849-L1868) | Receipt collection, fetching and origin-loss tests | Can a decision with only an ID erase the last outstanding fetch? |
 | [Encoding](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/wire.rs#L52-L106) | Existing framing and peer path | Which state, vote and decision variants still carry the full command? |
 | [Submission](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/batch.rs#L42-L56) and [application loop](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/runtime.rs#L756-L821) | Ordered execution and reply routing | Batch suppression does not cover retries with a fresh batch ID. |
-| [Pipeline](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/pipeline.rs#L1-L79) | Lane arithmetic, idle marker and bounded merge | Which caller proves a decision is genuine and maps the donor idle marker correctly? |
+| [Pipeline](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/src/pipeline.rs#L1-L79) | Lane arithmetic, idle marker and bounded merge | Which caller proves a decision is genuine and maps the Rabia-RS idle marker correctly? |
 
-For conceptual background see [Rabia](https://arxiv.org/html/2109.12616v1), the [donor's protocol notes and errata link](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/README.md#L1-L5), and the influences recorded in [DECISIONS.md](DECISIONS.md). The profile specification controls which variant is evaluated.
+For conceptual background see [Rabia](https://arxiv.org/html/2109.12616v1), the [Rabia-RS protocol notes and errata link](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/README.md#L1-L5), and the influences recorded in [DECISIONS.md](DECISIONS.md). The profile specification controls which variant is evaluated.

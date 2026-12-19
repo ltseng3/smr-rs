@@ -1,12 +1,12 @@
 # Service, ordering and executable contracts
 
-This is a design specification for a crash-stop research system. It fixes the observable behavior to be justified. Donor conformance is open. Mathematical sequences use zero-based offsets. Logical slot numbers start at 1. Ranges written `1..p` include both endpoints and are empty at p = 0.
+This is a design specification for a crash-stop research system. It fixes the observable behavior to be justified. Conformance of the upstream implementation is open. Mathematical sequences use zero-based offsets. Logical slot numbers start at 1. Ranges written `1..p` include both endpoints and are empty at p = 0.
 
 ## Profiles
 
 | Profile | Client and reply contract | Ordering and transport | Purpose |
 |---|---|---|---|
-| `COMPAT` | A submission is fresh. An operation is identified by batch and offset. A repeated transmission of the same internal batch cannot reapply it. A new submission after an unknown outcome may execute again. | Preserve the exact chosen donor configuration, including full-command messages, lane count and spreader setting. | Measure extraction cost against that specific donor. |
+| `COMPAT` | A submission is fresh. An operation is identified by batch and offset. A repeated transmission of the same internal batch cannot reapply it. A new submission after an unknown outcome may execute again. | Preserve the exact chosen upstream configuration, including full-command messages, lane count and spreader setting. | Measure extraction cost against that specific baseline. |
 | `REF` | One stable logical ID per invocation. Attempts can move across connections, batches and replicas. Return the original result. All reads enter the log. | Quorum-retained full copies, ID-only ordering, one logical log, bounded volatile history. | Shared target for all engines. |
 
 Every result names a profile, engine, proposer policy, configuration and commit. Give intermediate changes separate labels and specify their deltas. Never extend a theorem to other profiles by analogy. The rest of this document specifies `REF`. An unresolved choice is identified in [DECISIONS.md](DECISIONS.md).
@@ -86,7 +86,7 @@ Freeze exactly the first q eligible distinct senders at each proposal, state and
 
 The all-Unknown branch includes the local Unknown vote and therefore requires its mixed-state candidate. Conflicting real candidates or conflicting known values are invariant failures. Do not pick one by arrival order. Prove their exclusion. Bits agree by index in a run. Safety must tolerate every permitted bit sequence.
 
-Record a decision witness from an actual complete vote row. A node may also learn from an earlier justified decision. Re-emit only prior messages for a historical instance. Serve the decision once learned. A lagging participant must be able to recover earlier phase information from peers or learn a rooted outcome. It cannot restart the same slot with a fresh proposal. Prove correspondence separately if the donor encodes idle as an ordinary reserved command and normalizes it later.
+Record a decision witness from an actual complete vote row. A node may also learn from an earlier justified decision. Re-emit only prior messages for a historical instance. Serve the decision once learned. A lagging participant must be able to recover earlier phase information from peers or learn a rooted outcome. It cannot restart the same slot with a fresh proposal. Prove correspondence separately if the upstream implementation encodes idle as an ordinary reserved command and normalizes it later.
 
 ### Per-slot Paxos
 

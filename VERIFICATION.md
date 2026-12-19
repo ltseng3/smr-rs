@@ -7,20 +7,22 @@
 | Label | Required evidence |
 |---|---|
 | Open | A precise goal with an owner and scope |
-| Donor | A pinned upstream result with its original statement and callers |
+| Upstream | A pinned upstream result with its original statement and callers |
 | Local | A checked lemma or executable kernel at a local revision with explicit preconditions |
 | Composed | A checked chain from actual inputs to the specified observation, with every remaining assumption listed |
 | Reviewed | Independent audit of the stated level at that revision. Record whether the reviewer was human or AI. |
 
 Record review separately from proof level. Test coverage, bounded exploration, counts of verified functions and successful solver exits alone do not establish a history theorem.
 
-## Donor evidence
+<a id="donor-evidence"></a>
+
+## Upstream evidence
 
 GitHub reports successful SMT, Coq and Verus jobs for [V14 run 49661565582](https://github.com/ltseng3/rabia-rs/actions/runs/49661565582) and [V15b.6 run 49836520885](https://github.com/ltseng3/rabia-rs/actions/runs/49836520885). The heads match the [source pins](ROADMAP.md#source-pins). These are historical records, with no claim of a fresh rerun here.
 
 Inspect the [V14 workflow](https://github.com/ltseng3/rabia-rs/blob/199ac463020c12c445bfa92da183d78e7765fa3b/.github/workflows/proofs.yml) and [V15b.6 workflow](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/.github/workflows/proofs.yml). Separate model checking, reproduction of earlier proofs, executable verification and testing.
 
-| Donor roots | Useful starting point | Link still required |
+| Upstream proof roots | Useful starting point | Link still required |
 |---|---|---|
 | `spec/operational.rs`, `spec/value_carrying.rs` | Protocol models | Actual message issuance, row eligibility, variant and executable simulation |
 | `src/rules.rs`, `src/sender_row.rs` | Row operations and local rules | Genuine local action, sender identity, correct quorum and transition caller |
@@ -76,6 +78,8 @@ A proof starting at typed messages ends at the typed boundary until a checked co
 
 ## Distinguishing histories
 
+The [benchmark client example](docs/examples/benchmark-client.md) distinguishes identical completion counts from correct return values. Use it to check the scope of a claim about V07 or V10. A client-only replay discharges neither obligation.
+
 Use these early as small witnesses and regression tests. Full simulation campaigns come later.
 
 | ID | History | Required outcome |
@@ -103,7 +107,7 @@ Keep progress arguments separate from finite-trace safety. Label each step as me
 
 Pin source, dependencies, feature flags, compilation target and solver. The V15b.6 [manifest](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/Cargo.toml) and workflow identify Rust 1.99.1, Verus `0.2026.10.18.7d82994` and its vstd revision. Reproduce or document deviations before attributing a difference to a proof change.
 
-Run these illustrative checks in a pinned donor checkout with its files and toolchain. The foundation revision contains documentation only.
+Run these illustrative checks in a pinned upstream checkout with its files and toolchain. The foundation revision contains documentation only.
 
 ```sh
 cargo fmt --all -- --check

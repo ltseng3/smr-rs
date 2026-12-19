@@ -1,6 +1,6 @@
 # Roadmap and task ledger
 
-**Current milestone · Phase 0.** The design foundation is in place. There is no local Rust implementation, CI proof result or reproduced performance result at this revision. The upstream systems are donors. Begin **R0 and I0 in parallel**. The researcher manages Agent Rabia, Agent Infra and Agent Paxos directly. The architecture advisor reviews the shared contracts. [AGENTS.md](AGENTS.md) is the entry point for new contributors.
+**Current milestone · Phase 0.** The design foundation is in place. There is no local Rust implementation, CI proof result or reproduced performance result at this revision. Rabia-RS supplies upstream code and Dragonboat provides a design reference. Begin **R0 and I0 in parallel**. The researcher manages Agent Rabia, Agent Infra and Agent Paxos directly. The architecture advisor reviews the shared contracts. [AGENTS.md](AGENTS.md) is the entry point for new contributors.
 
 Progress is tracked by acceptance evidence. **Ready** means a task can start. **Waiting** names an unmet dependency. **Active** requires an owner and branch. **Accepted** requires a reviewed revision and evidence, including the narrower scope of any conditional claim. Update the row when its status changes. A missing performance run leaves performance open and need not block unrelated work.
 
@@ -20,12 +20,12 @@ Use the exact revisions even if branch heads move. Check original author and thi
 
 | ID | Owner and status | Deliverable and acceptance test |
 |---|---|---|
-| R0 | Agent Rabia · Ready | Trace one real scalar request and one recovery path in each donor. Classify source as reuse, adapt, reference or missing. Map caller to proof root and open premise. Identify the smallest buildable compatibility path and record all semantic differences. |
+| R0 | Agent Rabia · Ready | Trace one real scalar request and one recovery path in each pinned Rabia-RS revision. Classify source as reuse, adapt, reference or missing. Map caller to proof root and open premise. Identify the smallest buildable compatibility path and record all semantic differences. |
 | I0 | Agent Infra · Ready | Map the pinned benchmark runner, client, deployment, measurement windows and archives. Recover the actual configuration if artifacts permit. Define the shared run record and validate one local case or archived trial before requesting a cluster run. |
-| B0 | Both · Waiting on R0 and I0 | Agree on one donor SHA, build and workload, one command or manifest per role, readiness signal, trial boundaries, failure reporting, counter meanings and artifact layout. Document an unavailable historical setting as unknown. |
+| B0 | Both · Waiting on R0 and I0 | Agree on one upstream revision, build and workload, one command or manifest per role, readiness signal, trial boundaries, failure reporting, counter meanings and artifact layout. Document an unavailable historical setting as unknown. |
 | I1 | Agent Infra · Waiting on B0 | Establish repeated baseline trials on authorized hosts. Package manifests, raw outcomes, code and binary hashes, dispersion and failures. If hosts are unavailable, record a pending baseline and preserve a runnable plan. |
 
-**R0 handoff.** Include a donor path and symbol table, verified call graph gaps, source and tool pins, provenance concerns, a plan for the first runnable change and the exact inputs needed from Agent Infra. Specifically resolve how the donor counts self, identifies retries, disposes of staging and maps lane-local slots. Return a recommendation before importing the runtime. No protocol redesign in R0.
+**R0 handoff.** Include an upstream path and symbol table, verified call graph gaps, source and tool pins, provenance concerns, a plan for the first runnable change and the exact inputs needed from Agent Infra. Specifically resolve how Rabia-RS counts self, identifies retries, disposes of staging and maps lane-local slots. Return a recommendation before importing the runtime. No protocol redesign in R0.
 
 **I0 handoff.** Return a compatibility manifest, example result record, missing historical inputs and any client or harness bottleneck. The first campaign needs reliable end-to-end measurements. Retain existing checks. New simulation, broad fault injection and a microbenchmark suite wait until Phase 5.
 
@@ -35,12 +35,12 @@ Use the exact revisions even if branch heads move. Check original author and thi
 
 | ID | Dependency and status | Owner and evidence required |
 |---|---|---|
-| R1 | B0 · Waiting | Agent Rabia brings up one behavior-preserving `COMPAT` service. Record source provenance and lockfiles. Reproduce applicable donor build, regression and formal checks. Agent Infra measures donor versus import when I1 is available. |
+| R1 | B0 · Waiting | Agent Rabia brings up one behavior-preserving `COMPAT` service. Record source provenance and lockfiles. Reproduce applicable upstream build, regression and formal checks. Agent Infra compares the baseline server with the import when I1 is available. |
 | R2 | R1 · Waiting | Extract one concrete seam at a time. Start with a checked kernel and its actual caller. Show that local self-count has evidence. Preserve protocol traces, deployment and workload. Pair each measured extraction with the preceding build. |
 | R3 | R2 and D05 resolution · Waiting | Introduce `REF` in separate changes for request identity, full-copy readiness, reference-only ordering and repair. Reuse the existing KV and log where compatible. Show the lost-reply, hole and origin-loss examples. Audit every message variant for repeated payload bytes. |
 | R4 | R3 · Waiting | Close the Rabia proof chain through the chosen byte boundary and client history. Record every assumed boundary and open link. Independent reviewer attempts to falsify the claim. If a proof stalls, identify the missing implication and limit the claim to the last checked boundary. |
 
-**Measurement rule.** Compare at donor concurrency to attribute extraction effects. Report the serialized reference separately. A switch of semantics, pipeline width or payload size cannot be attributed to a library abstraction. No fixed percentage regression threshold is justified before baseline variation is measured.
+**Measurement rule.** Compare at the baseline concurrency to attribute extraction effects. Report the serialized reference separately. A switch of semantics, pipeline width or payload size cannot be attributed to a library abstraction. No fixed percentage regression threshold is justified before baseline variation is measured.
 
 ## Phase 2
 
@@ -60,7 +60,7 @@ The first additional engine is the test of the library. Share a proven component
 
 ## Phase 4
 
-**X1 · Waiting on M2.** Study client grouping, consensus batching, transport coalescing, pipeline depth, immutable payload sharing and ready-work scheduling. Agent Infra coordinates measurements with the relevant author. Start with one variable. Add selected interactions after observing the controlling bottleneck. Existing donor mechanisms may have been active since R1. Preserve an off setting or state why a comparison is infeasible.
+**X1 · Waiting on M2.** Study client grouping, consensus batching, transport coalescing, pipeline depth, immutable payload sharing and ready-work scheduling. Agent Infra coordinates measurements with the relevant author. Start with one variable. Add selected interactions after observing the controlling bottleneck. Existing upstream mechanisms may have been active since R1. Preserve an off setting or state why a comparison is infeasible.
 
 For each mechanism publish a small reference note with the hypothesis, workloads, candidate and control, expected failure, proof delta, trust delta, observations, uncertainty and limits. A negative finding is a result.
 

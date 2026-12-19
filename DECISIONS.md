@@ -6,9 +6,9 @@ The question for this project is which differences between leaderless and leader
 
 ## D01 · Rabia first · Accepted
 
-Extract a working Rabia implementation and measure it before and after each structural change. Earlier Paxos-first planning would have delayed the first comparison with the existing system. Preserve the donor's transaction boundaries, failure behavior and wire semantics in the first control. A reusable component earns its interface through a second concrete user. Avoid imposing an async consensus trait or a generic proof framework up front.
+Extract a working Rabia implementation and measure it before and after each structural change. Earlier Paxos-first planning would have delayed the first comparison with the existing system. Preserve the original Rabia-RS transaction boundaries, failure behavior and wire semantics in the first control. A reusable component earns its interface through a second concrete user. Avoid imposing an async consensus trait or a generic proof framework up front.
 
-**Revisit** if the selected donor path cannot be built, redistributed or accounted for in the proof. Preserve the reason and a runnable alternative.
+**Revisit** if the selected upstream execution path cannot be built, redistributed or accounted for in the proof. Preserve the reason and a runnable alternative.
 
 ## D02 · One log and four comparison arms · Accepted
 
@@ -28,15 +28,15 @@ Borrow the spreader idea from [Racos, SoCC 2024](https://doi.org/10.1145/3698038
 
 ## D05 · Identity and retry · Working default
 
-Use the stateless client contract for donor compatibility. A fresh submission may execute again. For the shared reference profile, use stable logical request IDs and saved original results across attempts. Rebatching can change a batch identity without changing a request. Benchmark the semantic transition separately. If the workload has no retries, disclose both profiles anyway.
+Use the stateless client contract for compatibility with Rabia-RS. A fresh submission may execute again. For the shared reference profile, use stable logical request IDs and saved original results across attempts. Rebatching can change a batch identity without changing a request. Benchmark the semantic transition separately. If the workload has no retries, disclose both profiles anyway.
 
 **Open before R3** — confirm the session contract, bounded result retention and how the client represents an indeterminate outcome. A protocol unable to implement this profile can participate in a separately identified stateless comparison.
 
 ## D06 · Baseline and bounds · Working default
 
-Use a V15b.6 scalar path as the first extraction candidate and V14 as an additional historical performance control. Agent Rabia and Agent Infra jointly select a reproducible donor configuration during R0/I0. V14 is a reasonable fallback if that yields a cleaner first controlled comparison. Never assign historical aggregates to a specific configuration by guessing.
+Use a V15b.6 scalar path as the first extraction candidate and V14 as an additional historical performance control. Agent Rabia and Agent Infra jointly select a reproducible baseline configuration during R0/I0. V14 is a reasonable fallback if that yields a cleaner first controlled comparison. Never assign historical aggregates to a specific configuration by guessing.
 
-Start the shared reference profile with three replicas, majority two, one active ordering slot, several sequential slots, ordered scalar KV operations, bounded volatile state and no reclamation during the run. Keep pinned donor optimizations in the compatibility track. Compare concurrency and binary payloads as separate dimensions. A one-slot reference is useful for proof and diagnosis, while the compatibility run measures extraction overhead at its original concurrency.
+Start the shared reference profile with three replicas, majority two, one active ordering slot, several sequential slots, ordered scalar KV operations, bounded volatile state and no reclamation during the run. Keep the optimizations of the pinned upstream revision in the compatibility track. Compare concurrency and binary payloads as separate dimensions. A one-slot reference is useful for proof and diagnosis, while the compatibility run measures extraction overhead at its original concurrency.
 
 ## D07 · Executable verification and ownership · Accepted
 

@@ -2,19 +2,22 @@
 
 **Build one measurable, verified Rust SMR library through three concrete protocols.** Start with a runnable Rabia-RS extraction. Keep the first working path measurable while changing one mechanism at a time. Each protocol must justify the same externally visible service for a comparison to count.
 
-This is a research repository. At foundation the files describe targets and donor evidence. Consult the tables below before attributing an implementation, proof or measurement to this repository.
+This is a research repository. At foundation the files describe targets and upstream evidence. Consult the tables below before attributing an implementation, proof or measurement to this repository.
 
 ## Where to start
 
 | Question | Authoritative record |
 |---|---|
+| Which terms should we use? | [Shared glossary](GLOSSARY.md) |
 | What task is unblocked and who owns it? | [Roadmap and acceptance criteria](ROADMAP.md) |
-| How do calls, bytes and evidence move through the system? | [Architecture and donor map](ARCHITECTURE.md) |
+| How do calls, bytes and evidence move through the system? | [Architecture and upstream source map](ARCHITECTURE.md) |
 | What behavior is allowed? | [Specification and profile definitions](SPECIFICATION.md) |
 | Which claims have machine evidence? | [Verification ledger](VERIFICATION.md) |
 | What can the proof assume? | [Trusted base](TRUSTED_BASE.md) |
 | Why this design and what is still open? | [Decision record](DECISIONS.md) |
 | How do we measure a change? | [Experiment protocol and results register](EXPERIMENTS.md) |
+
+Use the [glossary](GLOSSARY.md) in handoffs and reviews. When introducing a shared term, define it there in the same change, cite its source or label the project convention, and map existing field names. Preserve archived evidence.
 
 Read the roadmap row, the relevant contract and its open decisions first. Treat a disagreement between code, tests and specification as a finding. Show a minimal distinguishing history and identify which claim would change. Preserve the existing behavior in the compatibility profile until the difference is resolved.
 
@@ -44,7 +47,7 @@ The researcher directs the work and chooses scientific claims. The architecture 
 - Check the functions the executable actually calls. Trace imports, macros, build flags and call sites to the Verus root. A second implementation or an abstract model needs a proved connection.
 - Keep raw transitions independent of desired invariants. Prove initialization, step preservation, evidence provenance and caller preconditions. Never discharge protocol logic with `assume`, `admit`, unchecked external bodies, disabled verification or an unreachable success path. Record boundary contracts in [TRUSTED_BASE.md](TRUSTED_BASE.md).
 - Preserve positive witnesses and negative controls. A broken threshold, duplicate sender or wrong reply must still type-check and fail the intended proof. Classify timeouts, solver resource failures, type errors and genuine counterexamples separately.
-- For a Rust change, use the pinned toolchain, committed lockfile, formatting, Clippy with warnings denied and locked debug and release tests. Run affected Verus roots with `--no-cheating`. For donor work preserve the applicable before/after SMT checks and mutation suite. See [the evidence procedure](VERIFICATION.md#evidence-procedure) for scope. These are targets until the corresponding tooling lands.
+- For a Rust change, use the pinned toolchain, committed lockfile, formatting, Clippy with warnings denied and locked debug and release tests. Run affected Verus roots with `--no-cheating`. When reusing upstream code, preserve the applicable before/after SMT checks and mutation suite. See [the evidence procedure](VERIFICATION.md#evidence-procedure) for scope. These are targets until the corresponding tooling lands.
 - Keep the early experiment path small. A performance claim requires a matched run and raw artifacts. Mark an unmeasured change explicitly. A functional smoke test establishes no throughput claim.
 
 ## Handoff for a human or a new agent
@@ -52,7 +55,7 @@ The researcher directs the work and chooses scientific claims. The architecture 
 ```text
 Task, owner, profile, base, candidate, diff and owned paths
 Claim and failure case, plus any contract decision needed
-Donor provenance and changes to behavior or assumptions
+Upstream provenance and changes to behavior or assumptions
 Executable caller -> checked root -> statement -> remaining gap
 Commands, versions, exit status, raw logs, witnesses and mutations
 Control, trial IDs, effects and uncertainty, or reason unmeasured

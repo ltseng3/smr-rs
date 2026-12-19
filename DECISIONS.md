@@ -54,6 +54,14 @@ Study batching, scheduling, bounded pipelines and shared payloads first. [Dragon
 
 Before stating a probability bound, specify exactly when a scheduler observes a Rabia coin or a contending Paxos timeout. The benchmark seed supplies replayability. It cannot justify independence. Determine whether the conditional trial bound in [the progress plan](VERIFICATION.md#progress) holds for the implemented policy. Publish the strongest supported conditional result and all remaining premises.
 
+## D11 · Reproducible experiments with trusted operators · Accepted
+
+**2026-12-19 · PI decision.** For all experimental profiles, assume a cooperative operator runs the documented build and commands in a controlled environment. A second lab needs enough information to repeat the workload and interpret the results. Requiring remote file checks and byte-identical rebuilds would add work and could exclude ordinary build variation from E0.
+
+This decision refines D08 and supersedes the deployment integrity requirements in earlier experiment instructions and the I1.1 review, including the within-trial binary check. Follow the [operator model](EXPERIMENTS.md#operator-model) when reviewing a trial. Preserve source revisions, configuration, trial identities, raw observations and failures. Existing hashes may remain as metadata. Reviewers still check whether the records support the comparison.
+
+**Scope.** Source import provenance, lockfiles, proof evidence, T01–T07 and all service theorem obligations remain unchanged. Recheck the offline measurement and pairing cases before the pilot. No service proof rerun is required for this documentation change.
+
 ## Changing a decision
 
 Append a dated entry naming the superseded ID, alternatives compared, rationale, affected profiles and theorem IDs, evidence to rerun and who made the decision. Preserve earlier decisions so a reader can reconstruct what an archived experiment meant. Record prospective experimental changes before collecting the trials used to evaluate them.

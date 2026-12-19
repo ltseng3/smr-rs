@@ -56,6 +56,8 @@ A fixed seed gives reproducible experiments. Record the bit indexing and seed. R
 
 ## Future and experimental boundaries
 
+The [trusted operator assumption](EXPERIMENTS.md#operator-model) applies only to experiment administration. A run record describes what the operator ran. It cannot justify a quorum entry, establish peer identity or prove client-visible behavior. The safety argument still has to account for T03 process identities and T04 sender binding.
+
 Ordered reads need no time lease. A future read shortcut must justify a real-time cut and exclude holes. A disk profile must specify what completion, ordering, torn writes and recovery mean before trusting any storage API. Volatile crash-stop results say nothing about rejoining after state loss. A new offload path must either verify the worker result or add and justify a narrowly stated contract.
 
 Clock synchronization, workload generation, sampling, histograms, CPU counters and host provisioning affect measurements. Keep their error bounds in the [experiment record](EXPERIMENTS.md). Do not use benchmark clocks to establish protocol safety.

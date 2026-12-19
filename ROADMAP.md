@@ -1,6 +1,6 @@
 # Roadmap and task ledger
 
-**Current milestone · Phase 0.** The design foundation is in place. There is no local Rust implementation, CI proof result or reproduced performance result at this revision. Rabia-RS supplies upstream code and Dragonboat provides a design reference. Begin **R0 and I0 in parallel**. The researcher manages Agent Rabia, Agent Infra and Agent Paxos directly. The architecture advisor reviews the shared contracts. [AGENTS.md](AGENTS.md) is the entry point for new contributors.
+**Next assignments · R2.1 and I1.2 in parallel.** Agent Rabia works from the frozen R1 code. Agent Infra revises the offline pilot on the I1.1 code. The PI directs both agents and runs the CloudLab experiments. No performance result or end-to-end safety proof has been established. Use [AGENTS.md](AGENTS.md) for shared guidance and [the operator model](EXPERIMENTS.md#operator-model) for experiment requirements.
 
 Progress is tracked by acceptance evidence. **Ready** means a task can start. **Waiting** names an unmet dependency. **Active** requires an owner and branch. **Accepted** requires a reviewed revision and evidence, including the narrower scope of any conditional claim. Update the row when its status changes. A missing performance run leaves performance open and need not block unrelated work.
 
@@ -9,7 +9,9 @@ Progress is tracked by acceptance evidence. **Ready** means a task can start. **
 | Source | Revision | Role |
 |---|---|---|
 | [Rabia-RS V14](https://github.com/ltseng3/rabia-rs/tree/199ac463020c12c445bfa92da183d78e7765fa3b) | `199ac463020c12c445bfa92da183d78e7765fa3b` | Scalar reference, batching and historical throughput control |
-| [Rabia-RS V15b.6](https://github.com/ltseng3/rabia-rs/tree/b0b058dc8ae3227ba235836b41edb1a4f4905053) | `b0b058dc8ae3227ba235836b41edb1a4f4905053` | Initial extraction candidate, payload handling, spreader and recovery |
+| [Rabia-RS V15b.6](https://github.com/ltseng3/rabia-rs/tree/b0b058dc8ae3227ba235836b41edb1a4f4905053) | `b0b058dc8ae3227ba235836b41edb1a4f4905053` | Scalar `COMPAT` baseline and R1 import source |
+| R1 | [`57bcb0e3268b0a6fff4d8f25476000a0ec21d99f`](https://github.com/ltseng3/smr-rs/commit/57bcb0e3268b0a6fff4d8f25476000a0ec21d99f) | Frozen Rabia import and base for a separate R2.1 branch |
+| I1.1 | [`005b1e10ef33193995a8aef8985a6021ac728a63`](https://github.com/ltseng3/smr-rs/commit/005b1e10ef33193995a8aef8985a6021ac728a63) | Reviewed Infra candidate and base for I1.2 |
 | [Dragonboat worker implementation](https://github.com/lni/dragonboat/blob/076c7f6497dcc18880aed6323246d5079661942c/engine.go#L128-L219) | `076c7f6497dcc18880aed6323246d5079661942c` | Design inspiration for a later scheduling study |
 
 Use the exact revisions even if branch heads move. Check original author and third-party permissions before importing material. A public repository and a successful CI run alone settle neither reuse rights nor proof scope.
@@ -20,14 +22,14 @@ Use the exact revisions even if branch heads move. Check original author and thi
 
 | ID | Owner and status | Deliverable and acceptance test |
 |---|---|---|
-| R0 | Agent Rabia · Ready | Trace one real scalar request and one recovery path in each pinned Rabia-RS revision. Classify source as reuse, adapt, reference or missing. Map caller to proof root and open premise. Identify the smallest buildable compatibility path and record all semantic differences. |
-| I0 | Agent Infra · Ready | Map the pinned benchmark runner, client, deployment, measurement windows and archives. Recover the actual configuration if artifacts permit. Define the shared run record and validate one local case or archived trial before requesting a cluster run. |
-| B0 | Both · Waiting on R0 and I0 | Agree on one upstream revision, build and workload, one command or manifest per role, readiness signal, trial boundaries, failure reporting, counter meanings and artifact layout. Document an unavailable historical setting as unknown. |
-| I1 | Agent Infra · Waiting on B0 | Establish repeated baseline trials on authorized hosts. Package manifests, raw outcomes, code and binary hashes, dispersion and failures. If hosts are unavailable, record a pending baseline and preserve a runnable plan. |
+| R0 | Agent Rabia · Accepted | Traced the scalar path, recovery and verification gaps. Selected V15b.6 for the first import and retained V14 as a historical reference. |
+| I0 | Agent Infra · Accepted | Mapped the benchmark client, runner, measurement windows and archives. The historical results motivate a fresh baseline. |
+| B0 | Both · Accepted | Agreed on the scalar control below, readiness, trial boundaries, counter meanings and failure reporting. Apply [D11](EXPERIMENTS.md#operator-model) to all runs. |
+| I1.1 | Agent Infra · Revise | Planning and offline accounting reviewed. The pilot still needs reliable handling of failure, profile coverage, missing responder evidence and inconsistent trial records. |
+| I1.2 | Agent Infra · Ready | Revise `experiments/compat/` and the PI runbook. Exercise [pilot checks](EXPERIMENTS.md#pilot-checks) and [E0 pairing](EXPERIMENTS.md#e0-pairing) on offline fixtures. Include a valid pair without any binary hashes and an invalid pair with contradictory trial IDs. |
+| I1 | PI and Agent Infra · Waiting on I1.2 review | PI runs the pilot in stages. Agent Infra reports the full-workflow baseline with revisions, build settings, manifests, raw outcomes, dispersion and failures. Retain incomplete attempts. |
 
-**R0 handoff.** Include an upstream path and symbol table, verified call graph gaps, source and tool pins, provenance concerns, a plan for the first runnable change and the exact inputs needed from Agent Infra. Specifically resolve how Rabia-RS counts self, identifies retries, disposes of staging and maps lane-local slots. Return a recommendation before importing the runtime. No protocol redesign in R0.
-
-**I0 handoff.** Return a compatibility manifest, example result record, missing historical inputs and any client or harness bottleneck. The first campaign needs reliable end-to-end measurements. Retain existing checks. New simulation, broad fault injection and a microbenchmark suite wait until Phase 5.
+**B0 control.** Start fresh on V15b.6 with three replicas, a separate controller, three benchmark client hosts and 384 connections. Use 1.3 million offered scalar operations/s, transport groups up to 64, consensus batches up to 128 and profiling enabled. Use 2 s warmup, a 2 s gap and a 10 s measurement interval. This fixed load cannot establish maximum capacity. Keep historical results as context.
 
 ## Phase 1
 
@@ -35,8 +37,10 @@ Use the exact revisions even if branch heads move. Check original author and thi
 
 | ID | Dependency and status | Owner and evidence required |
 |---|---|---|
-| R1 | B0 · Waiting | Agent Rabia brings up one behavior-preserving `COMPAT` service. Record source provenance and lockfiles. Reproduce applicable upstream build, regression and formal checks. Agent Infra compares the baseline server with the import when I1 is available. |
-| R2 | R1 · Waiting | Extract one concrete seam at a time. Start with a checked kernel and its actual caller. Show that local self-count has evidence. Preserve protocol traces, deployment and workload. Pair each measured extraction with the preceding build. |
+| R1 | B0 · Accepted for import | Agent Rabia preserved 53 upstream files. Agent Architect independently confirmed the source match in an AI review. Performance and end-to-end refinement remain open. Keep R1 frozen. |
+| R2 | R1 · Ready, starting at R2.1 | Extract one interface at a time. Connect checked kernels to their actual callers. Preserve protocol traces, topology and workload. Pair measured extractions with the preceding build. |
+| R2.1 | R1 · Ready | Agent Rabia proves the first q successful eligible insertions by distinct issuers and connects occupancy to `received_count` on the same slice and threshold. State legal local issuance as a premise. Include deferred arrivals, duplicates and a separate conflict path. |
+| R2.2 | R2.1 · Waiting | Discharge the local issuance premise at the actual proposal, state and vote call sites. Distinguish local issue, dispatch and delivery. |
 | R3 | R2 and D05 resolution · Waiting | Introduce `REF` in separate changes for request identity, full-copy readiness, reference-only ordering and repair. Reuse the existing KV and log where compatible. Show the lost-reply, hole and origin-loss examples. Audit every message variant for repeated payload bytes. |
 | R4 | R3 · Waiting | Close the Rabia proof chain through the chosen byte boundary and client history. Record every assumed boundary and open link. Independent reviewer attempts to falsify the claim. If a proof stalls, identify the missing implication and limit the claim to the last checked boundary. |
 

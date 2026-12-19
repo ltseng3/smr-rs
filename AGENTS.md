@@ -25,12 +25,16 @@ Read the roadmap row, the relevant contract and its open decisions first. Treat 
 
 The researcher directs the work and chooses scientific claims. The architecture advisor prepares assignments, reviews cross-component assumptions and reconciles evidence. Each component author owns **executable Rust, its specification, Verus proofs, tests and performance consequences**. Keep a fresh reviewer for the resulting claim.
 
-| Owner | Responsibility | First task |
+| Owner | Responsibility | Next review point |
 |---|---|---|
-| Agent Rabia | Rabia extraction, library boundaries, application, dissemination, recovery and their proofs | [R0](ROADMAP.md#phase-0) |
-| Agent Infra | Reusable client, experiment runner, run records, analysis and measurement validity | [I0](ROADMAP.md#phase-0) in parallel with R0 |
+| Agent Rabia | Rabia extraction, library boundaries, application, dissemination, recovery and their proofs | [R2.1](ROADMAP.md#phase-1) |
+| Agent Infra | Reusable client, experiment runner, run records, analysis and measurement validity | [I1.2](ROADMAP.md#phase-0) in parallel with R2.1 |
 | Agent Paxos | Per-slot Paxos, proposer policies and fixed-leader Multi-Paxos, including recovery and proofs | [P1](ROADMAP.md#phase-2) |
 | Independent reviewer | Inspect the frozen candidate without editing it. Reconstruct a claim, challenge assumptions and report defects | At each material proof or experiment boundary |
+
+## Experiment responsibilities
+
+The principal investigator (PI) runs CloudLab commands. Agents prepare commands and validate them offline. Follow [D11](DECISIONS.md#d11--reproducible-experiments-with-trusted-operators--accepted) and the [operator model](EXPERIMENTS.md#operator-model) even when a pinned code revision contains earlier instructions. Keep source and build records, check the measurements and retain failed trials. Omit deployment audits and binary equality checks. Keep source import and Verus evidence requirements in force.
 
 ## Working agreement
 

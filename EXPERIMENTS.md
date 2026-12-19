@@ -1,10 +1,10 @@
 # Experimental method and result register
 
-**Question.** Under a common one-shard service contract, how much of the observed cost comes from proposal policy, preparation, dissemination, batching, scheduling and the strength of the guarantees? Start measurement before the first source extraction. A change may be worthwhile even when it makes a stronger guarantee more expensive.
+**Question.** Under a common one-shard service contract, how much of the observed cost comes from proposal policy, preparation, dissemination, batching, scheduling and the strength of the guarantees? Establish the baseline before attributing performance changes to extraction. A change may be worthwhile even when it makes a stronger guarantee more expensive.
 
 ## Results register
 
-**No smr-rs measurements have been recorded.** The researcher supplied the following aggregate observations for CloudLab APT c6220 machines. These figures motivate experiments. The underlying per-trial data, binary hashes, exact manifests and measurement windows have not been established here.
+**No smr-rs measurements have been recorded.** The researcher supplied the following aggregate observations for CloudLab APT c6220 machines. These figures motivate experiments. The original per-trial data, exact manifests and measurement windows are unavailable. Start with a fresh control.
 
 | Reported system | Mean ops/s | Mean trial p50 ms | Mean trial p95 ms | Mean trial p99 ms |
 |---|---:|---:|---:|---:|
@@ -13,13 +13,23 @@
 
 The V15b.6 median is lower while the mean trial p99 is about 5.9 times the V14 value. The summaries cannot identify the cause or establish statistical significance. Another observation on the same cluster was approximately **8–9 million ops/s for one Dragonboat shard** using a different client. Keep that observation outside matched comparisons. It is neither a multi-shard measurement nor an acceptance threshold.
 
-Append new results with experiment ID, date, source and analysis revisions, profile, control, raw artifact reference and digest, sample count, failures, effect estimate, uncertainty, verification scope and limitations. Preserve old records. Corrections should point to the superseded record.
+Append new results with experiment ID, date, source and analysis revisions, profile, control, raw artifact reference, sample count, failures, effect estimate, uncertainty, verification scope and limitations. Preserve old records. Corrections should point to the superseded record.
+
+## Operator model
+
+Under [D11](DECISIONS.md#d11--reproducible-experiments-with-trusted-operators--accepted), the operator is responsible for running the declared software on the intended hosts. The PI performs all CloudLab execution. Contributors should be able to repeat the experiment from the [run record](#run-record) and interpret its limits.
+
+- **Record the experiment.** Identify the server, benchmark client, runner and analysis revisions. Save the build command, toolchain, flags, resolved workload, hardware, role mapping, CPU allocation, timing and trial IDs. Keep raw results, logs and failures. Use stable host labels in shared reports and keep private mappings outside the repository.
+- **Check the observations.** Reconcile participant records, timing, exits, accounting and profile coverage. Preserve contradictory or incomplete records and explain which claims they prevent. A failed system trial is still an observation.
+- **Trust the deployment.** Skip remote file checks, interpreter and standard library fingerprinting, and extra probes for deployment integrity. Trials require neither cryptographic binding of artifacts nor byte-identical builds. Keep any hashes already produced by upstream tools as optional metadata. Missing or different file hashes alone never invalidate a trial.
+
+Source revisions identify the code to reproduce. [Source import rules](AGENTS.md#working-agreement) and [proof evidence](VERIFICATION.md#evidence-procedure) retain their own provenance requirements.
 
 ## Phase 0 and first extraction
 
 Agent Infra starts with the [Rabia-RS V15b.6 run guide](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/docs/cloudlab.md#L65-L75), [controller](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/experiments/run.py), [benchmark client](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/experiments/client.py), [metrics](https://github.com/ltseng3/rabia-rs/blob/b0b058dc8ae3227ba235836b41edb1a4f4905053/experiments/metrics.py) and [example suite](https://github.com/ltseng3/rabia-rs/blob/199ac463020c12c445bfa92da183d78e7765fa3b/experiments/suites/batch128.json). Use the example to understand the schema. The historical rows have no confirmed suite here. Omit private addresses and credentials from publishable artifacts.
 
-1. **Recover the control.** Obtain the original suite, topology, build options and raw run if available. Otherwise pick and name a fresh reproducible configuration. Record unknowns honestly. Pin each server and benchmark client revision. Hash binaries or, for interpreted clients, the scripts and interpreter.
+1. **Set up the control.** Use the pinned V15b.6 scalar configuration agreed at B0. Record the exact commands and any deviations. Describe historical settings that cannot be recovered as unknown.
 2. **Validate the harness.** Reconcile count and histogram totals, one failure case and a successful local or archived trial. Check scheduled starts, warmup isolation, drain accounting and whether the client itself saturates. Keep the upstream latency convention in an explicit compatibility series.
 3. **Estimate noise.** Repeat a control against itself in interleaved blocks on the same allocation. Inspect drift, tail variance, CPU placement and client headroom before setting a regression threshold. Retain observations even if a block fails.
 4. **Measure extraction.** Compare the unmodified baseline server, initial import and each structural change with the same benchmark client, runtime and workload. Match compiler, CPU policy, queues, configuration and instrumentation. Label any unavoidable difference. Keep a separate comparison for changes to retry semantics or message layout.
@@ -27,11 +37,20 @@ Agent Infra starts with the [Rabia-RS V15b.6 run guide](https://github.com/ltsen
 
 Agent Rabia provides the exact commands, flags, run identity, readiness condition, endpoint mapping and counter schema. Agent Infra owns the runner, measurement contract, validated archive and report. Agree on these before changing either side of the experiment.
 
+### Pilot checks
+
+Keep setup optional and separate from preflight, smoke, calibration and baseline trials. Stop on failure or uncertain cleanup, retain the evidence and avoid overwriting a prior run. Validate these stages offline before handing the commands to the PI.
+
+- For calibration, record execution, cleanup, collection and validity separately. Check each expected responder's summary, CPU assignment, delay and exit. Compare counts over compatible windows. Missing responder logs leave headroom unestablished even when the benchmark client reports success.
+- For the profiled baseline, reconcile the raw archive with the pinned controller summary. Check thread coverage at both endpoints, in-window replica samples and server errors. Preserve `profile_unix_ns` when available. Independently reconcile scalar frame sizes, counts and histograms. A stale OK summary cannot override a server error or missing profile observations.
+
+These checks establish what the benchmark measured. A dedicated KV correctness client is deferred. The safety goal remains [end-to-end refinement](VERIFICATION.md#theorem-ledger).
+
 ## Comparison map
 
 | Study | Control and treatment | What it can show | Main confounder to check |
 |---|---|---|---|
-| E0 | Control versus itself | Repeatability and attainable precision | Host drift, noisy neighbors, client limits |
+| E0 | Two fresh runs of the same control | Full-workflow repeatability and attainable precision | Rebuild variation, host drift, client limits |
 | E1 | Pinned Rabia-RS baseline versus extracted `COMPAT` | Structural overhead at matched behavior | Build flags, lane count or changed client |
 | E2 | Full-command versus reference ordering at fixed readiness, semantics and limits | Repeated bytes avoided versus extra fetching | Changing readiness at the same time |
 | E3 | Rabia versus distributed per-slot Paxos in `REF` | Difference between two complete coordination mechanisms | NoOps, preemption and proposer policy |
@@ -41,6 +60,12 @@ Agent Rabia provides the exact commands, flags, run identity, readiness conditio
 | E7 | Same load before, during and after lag or a crash | Fixed-prefix catch-up and backlog behavior | Repair starving foreground work or vice versa |
 
 These are planned studies. E2 needs a full-command control with the same readiness gate. If that control is unavailable, describe the combined change instead of attributing its effect to references alone. For E4 hold the failure-free schedule fixed and document takeover behavior. E5 keeps the proposer and forwarding path identical and reports activation separately.
+
+### E0 pairing
+
+Repeat the complete control workflow, including staging and rebuilding. Match the declared source revisions, build settings, workload, seed, instrumentation, host roles and CPU placement within a block. Use separate trial and run IDs. Check that the recorded order and start/end times describe two non-overlapping executions. Associate each trial's manifest, logs and results by their recorded IDs and paths.
+
+A pair can qualify when the builds have different hashes. If both summaries point to the same trial, the seed differs, or timing evidence is insufficient to establish the order, retain both attempts and report the reason the comparison is unavailable. Keep failed and zero-completion trials visible under the [statistical plan](#statistical-plan).
 
 ### Matched and native comparisons
 
@@ -70,27 +95,27 @@ For positive paired measurements report each pair and the ratio treatment/contro
 
 ## Run record
 
-The following YAML illustrates the fields Agent Infra should implement. Required nulls must be filled or explicitly marked unavailable with a reason. Store raw data before deriving summary tables.
+This example maps the information needed for a comparison. Existing manifests and logs can supply the fields directly. Fill applicable entries or explain missing observations. Store raw data before deriving summary tables. Existing `lock_hash`, `binaries` and artifact `hashes` entries are optional.
 
 ```yaml
 schema: 1
-study: E1
+study: E0
 trial: null
 block: null
 order: null
 allocation: null
 arm: null
 profile: COMPAT
-source: {server_sha: null, client_sha: null, runner_sha: null, dirty_diff: null}
-build: {toolchain: null, flags: null, features: null, lock_hash: null, binaries: null}
+source: {server_sha: null, client_sha: null, runner_sha: null, analysis_sha: null, dirty_diff: null}
+build: {command: null, toolchain: null, flags: null, features: null}
 proof: {level: null, theorem_ids: [], evidence: null, trust_revision: null}
 hosts: {inventory: null, role_map: null, cpu_sets: null, network: null}
 protocol: {engine: null, replicas: null, quorum: null, proposer: null, run_id: null}
 config: {resolved: null, lanes: null, window: null, readiness: null, batch_limits: null}
 workload: {mode: null, rate: null, clients: null, mix: null, sizes: null, keys: null, seed: null}
-timing: {warmup_s: null, duration_s: null, drain_s: null, skew_ms: null, latency_origin: null}
+timing: {begin_ns: null, end_ns: null, warmup_s: null, duration_s: null, drain_s: null, skew_ms: null, latency_origin: null}
 counts: {scheduled: null, sent: null, success_in_window: null, late: null, rejected: null, unknown: null}
-artifacts: {histograms: null, logs: null, counters: null, commands: null, hashes: null}
+artifacts: {histograms: null, logs: null, counters: null, commands: null}
 outcome: {status: null, reason: null}
 ```
 

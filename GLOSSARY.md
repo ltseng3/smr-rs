@@ -47,6 +47,8 @@ The [sources](#sources) motivate the terminology. Some terms have several uses i
 
 **Profiles.** `COMPAT` preserves the chosen upstream behavior. A new submission is fresh and can execute again. `REF` is the target reference profile with stable logical request IDs and saved first results. These are project labels. State the profile and revision with every claim.
 
+**Trial and paired block.** A trial is one execution of a configuration with its own identity and outcome. A paired block groups two trials under the same planned conditions and seed. E0 repeats the control, including staging and rebuilding, to measure variation across the full workflow. The [pairing rules](EXPERIMENTS.md#e0-pairing) define when two trials are comparable.
+
 **Units of work.** A client group bundles separate calls for transport. A consensus batch groups work for ordering. Transport coalescing packs messages into fewer writes. Each lane schedules a subset of slots. Keep each quantity in its own unit. For example, 64 operations in a client group do not imply 64 operations per decided slot.
 
 **Rabia.** A gap proposal, the internal state `Empty`, the vote `Unknown`, a decided `NoOp` and an unlearned slot denote different things. See the [transition rules](SPECIFICATION.md#rabia). A replica may need to recover the choice, the corresponding payload or both.

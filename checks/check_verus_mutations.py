@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Proof-level negative controls. Mutate copies, never the checked-in model.
+A parser/type error is NOT a passing mutation test. Require a Verus proof error.
+"""
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+OUT=ROOT/"evidence"/"verus-mutations"
+VERUS=os.environ.get("VERUS_BIN","verus")
+CASES=[
+    ("lower_decision_threshold","weak_mvc.rs",
+     "if count(r, 0) >= q(n) { Some(0) }\n    else if count(r, 1) >= q(n) { Some(1) } else { None }",
+     "if count(r, 0) >= q(n)-1 { Some(0) }\n    else if count(r, 1) >= q(n)-1 { Some(1) } else { None }"),
+    ("forged_received_value","weak_mvc.rs",
+     "==> received[i] == sent[i]",
+     "==> sent[i].is_some()"),
+    ("ignore_nonunknown_vote","weak_mvc.rs",
+     "if count(r, 0) > 0 { 0 }\n    else if count(r, 1) > 0 { 1 }\n    else if coin { 1 } else { 0 }",
+     "if coin { 1 } else { 0 }"),
+    ("unjustified_vote","operational.rs",
+     "&& quorum(b.state_seen[i],a.states,n)\n            && b.votes[i]==Some(vote_rule(b.state_seen[i],n))",
+     "&& quorum(b.state_seen[i],a.states,n)\n            && true"),
+    ("unjustified_return","operational.rs",
+     "return_ok(a,r)\n        && (forall",
+     "true\n        && (forall"),
+    ("overwrite_sent_vote","operational.rs",
+     "&& sub(a.states,b.states) && sub(a.votes,b.votes) && sub(a.decisions,b.decisions)",
+     "&& sub(a.states,b.states) && sub(a.decisions,b.decisions)"),
+    ("drop_self_vote","value_carrying.rs",
+     "quorum(p.vote_seen[i],p.votes,n),p.vote_seen[i][i]==p.votes[i],",
+     "quorum(p.vote_seen[i],p.votes,n),"),
+    ("fabricated_initial_payload","value_carrying.rs",
+     "==> count(h.binary.proposal_seen[i],h.payload[0].states[i].unwrap())>=q(h.binary.n)",
+     "==> true"),
+    ("executable_premature_decision","rules.rs",
+     "if count==q { Resolution::Decide(v) } else { Resolution::Advance(v) }",
+     "Resolution::Decide(v)"),
+    ("executable_ignore_conflict","rules.rs",
+     "if !same_value(previous,value) {",
+     "if false {"),
+    ("duplicate_receipt_increments_count","sender_row.rs",
+     "return Record::Occupied(value);",
+     "self.filled+=1; return Record::Occupied(value);"),
+    ("overfill_quorum","sender_row.rs",
+     "if self.filled==self.q {",
+     "if false {"),
+    ("discard_candidate_on_unknown","rules.rs",
+     "StateResolution::Vote { vote:Vote::Unknown,candidate }",
+     "StateResolution::Vote { vote:Vote::Unknown,candidate:None }"),
+    ("kv_wrong_written_value","kv.rs","self.cells[i]=Cell{key:k,value:v};","self.cells[i]=Cell{key:k,value:None};"),
+    ("kv_repeat_execution","kv.rs","if let Some(r)=self.completed(req) {return r;}","let _=self.completed(req);"),
+    ("ledger_out_of_order","ledger.rs","if slot!=self.log.len() as u64 {return Commit::WrongSlot;}","if false {return Commit::WrongSlot;}"),
+    ("wrong_request_tag","ledger.rs","Operation::Get{key}=>(0u8,key,0u64),","Operation::Get{key}=>(1u8,key,0u64),"),
+    ("scalar_decode_accept_noncanonical_get","ledger.rs",
+     "0 if value==0=>Operation::Get{key},","0=>Operation::Get{key},"),
+    ("scalar_decode_wrong_request_id","ledger.rs",
+     "Some(Request{id:RequestId{client,sequence},operation:op})",
+     "Some(Request{id:RequestId{client,sequence:0},operation:op})"),
+    ("ignore_batch_tail","rules.rs","&& tail_eq(&self.tail,&other.tail)","&& true"),
+    ("ignore_binary_batch","rules.rs","(Some(x),Some(y))=>x.exact_eq(y),","(Some(_),Some(_))=>true,"),
+    ("ignore_last_batch_entry","rules.rs","while i<left.len()","while i<left.len().saturating_sub(1)"),
+    ("reverse_batch_execution","batch_apply.rs","let request=requests[i];","let request=requests[requests.len()-1-i];"),
+    ("discard_batch_tail_at_singleton_ledger","ledger.rs","if !c.tail.as_slice().is_empty() || c.tail.binary().is_some() {return None;}","if false {return None;}"),
+    ("application_skip_slot","batch_apply.rs","if slot!=self.next || slot==u64::MAX {return None;}","if slot==u64::MAX {return None;}"),
+    ("application_advance_twice","batch_apply.rs","self.next+=1;","self.next+=2;"),
+    ("decided_log_skip_slot","decided_log.rs","if slot!=self.entries.len() as u64 {return false;}","if false {return false;}"),
+    ("pipeline_wrong_partition","pipeline.rs","((sequence % lanes as u64 + proxy as u64 % lanes as u64) % lanes as u64) as u16","(sequence % lanes as u64) as u16"),
+    ("pipeline_skip_gap","pipeline.rs","        None\n    }\n}","        self.next+=1; None\n    }\n}"),
+    ("pipeline_advance_twice","pipeline.rs","self.next+=1;","self.next+=2;"),
+    ("pipeline_remove_bound","pipeline.rs","if slot==u64::MAX || slot-self.next>=self.cells.len() as u64 {return Offer::Outside;}","if slot==u64::MAX {return Offer::Outside;}"),
+    ("dedup_wrong_index","kv.rs","self.index.insert(key,pos)","self.index.insert(key,0)"),
+    ("dedup_missing_index","kv.rs","let _previous=self.index.insert(key,pos);","let _previous:Option<usize>=None;"),
+    ("dedup_key_alias","kv.rs","id.client as u128 * 18446744073709551616u128 + id.sequence as u128","id.sequence as u128"),
+    ("sparse_discard_far_future","sparse_decisions.rs","if slot>=self.capacity {return Learn::Outside;}","if slot>=self.capacity || slot>2 {return Learn::Outside;}"),
+    ("sparse_accept_conflict","sparse_decisions.rs","return Learn::Conflict;","return Learn::Duplicate;"),
+    ("sparse_remove_wrong_slot","sparse_decisions.rs","let r=self.entries.remove(&slot);","let r=self.entries.remove(&0u64);"),
+    ("sparse_allow_limit","sparse_decisions.rs",
+     "if slot>=self.capacity {return Learn::Outside;}",
+     "if slot>self.capacity {return Learn::Outside;}"),
+    ("sparse_overwrite_despite_conflict","sparse_decisions.rs",
+     "return Learn::Conflict;",
+     "let _old=self.entries.insert(slot,value); return Learn::Conflict;"),
+    ("sparse_lose_removed_value","sparse_decisions.rs",
+     "let r=self.entries.remove(&slot);",
+     "let _removed=self.entries.remove(&slot); let r:Option<Value>=None;"),
+    ("payload_ignore_limit","payload.rs",
+     "if bytes.len() > limit { return None; }",
+     "if false { return None; }"),
+    ("payload_ignore_content","payload.rs",
+     "if self.bytes[i] != other.bytes[i] { return false; }",
+     "if false { return false; }"),
+    ("payload_ignore_length","payload.rs",
+     "if self.bytes.len() != other.bytes.len() { return false; }",
+     "if false { return false; }"),
+    ("payload_ignore_additional_bytes","payload.rs",
+     "additional <= limit - used",
+     "additional <= limit"),
+    ("payload_allow_empty_frame","payload.rs",
+     "length != 0 && length <= limit",
+     "length <= limit"),
+    ("sender_row_wrong_initial_owner","sender_row.rs",
+     "entries[own]=Some(value);",
+     "entries[0]=Some(value);"),
+    ("sender_row_overwrite_first","sender_row.rs",
+     "return Record::Occupied(value);",
+     "self.entries[sender]=None; return Record::Occupied(value);"),
+    ("borrowed_uniform_ignore_mismatch","rules.rs",
+     "if !previous.exact_eq(value) {\n                    mixed=true;",
+     "if false {\n                    mixed=true;"),
+    ("shared_payload_wrong_referent","payload.rs",
+     "Self { inner: self.inner.clone() }",
+     "Self { inner: Arc::new(Payload { bytes: Vec::new() }) }"),
+    ("dynamic_tail_ignore_bound","rules.rs",
+     "if items.len()>MAX_BATCH_TAIL {return None;}",
+     "if false {return None;}"),
+    ("dynamic_tail_ignore_length","rules.rs",
+     "if left.len()!=right.len() {return false;}",
+     "if false {return false;}"),
+    ("binary_key_compare_ignores_last_byte", "binary_store.rs",
+     "while i < a.len()", "while i < a.len().saturating_sub(1)"),
+    ("binary_key_compare_ignores_length", "binary_store.rs",
+     "if a.len() != b.len() { return false; }", "if a.len() > b.len() { return false; }"),
+    ("binary_index_aliases_first_entry", "binary_store.rs",
+     "if same_key(self.entries[i].key.bytes(), key) { return Some(i); }",
+     "if same_key(self.entries[i].key.bytes(), key) { return Some(0); }"),
+    ("binary_store_drops_existing_value", "binary_store.rs",
+     "let prev = share_value(&self.entries[i].value);", "let prev: Option<Blob> = None;"),
+    ("binary_store_clears_value_on_put", "binary_store.rs",
+     "self.entries[i] = Entry { key, value };", "self.entries[i] = Entry { key, value: None };"),
+    ("binary_store_overwrites_unrelated_key", "binary_store.rs",
+     "self.entries[i] = Entry { key, value };", "self.entries[0] = Entry { key, value };"),
+    ("binary_store_empty_value_disappears", "binary_store.rs",
+     "if value.is_none() {", "if value.is_none() || value.as_ref().unwrap().bytes().is_empty() {"),
+    ("binary_store_returns_whole_body", "binary_store.rs",
+     "slice_subrange(bytes, *start, *end)", "bytes"),
+
+]
+
+def main():
+    OUT.mkdir(parents=True,exist_ok=True)
+    summary=[]
+    for name,file,old,new in CASES:
+        with tempfile.TemporaryDirectory(prefix="rabia-mut-") as td:
+            p=pathlib.Path(td)
+            for src in ("weak_mvc.rs","operational.rs","value_carrying.rs"):
+                shutil.copyfile(ROOT/"spec"/src,p/src)
+            for src in ("rules.rs","sender_row.rs","kv.rs","ledger.rs","batch_apply.rs","decided_log.rs","pipeline.rs","sparse_decisions.rs","payload.rs","binary_store.rs"):
+                shutil.copyfile(ROOT/"src"/src,p/src)
+            target=p/file
+            s=target.read_text()
+            if s.count(old)!=1:
+                raise RuntimeError(f"{name}: mutation anchor not unique ({s.count(old)})")
+            target.write_text(s.replace(old,new))
+            command=[VERUS,"--no-cheating"]
+            entry=file
+            if file in ("rules.rs","sender_row.rs","kv.rs","payload.rs"):
+                command.append("--crate-type=lib")
+            if file=="binary_store.rs":
+                entry="binary_store_entry.rs"
+                (p/entry).write_text('mod payload;\nmod binary_store;\nfn main() {}\n')
+            if file=="ledger.rs":
+                entry="ledger_entry.rs"
+                (p/entry).write_text('pub mod kv;\npub mod rules;\npub mod ledger;\nfn main() {}\n')
+            if file=="pipeline.rs":
+                entry="pipeline_entry.rs"
+                (p/entry).write_text('pub mod rules;\npub mod pipeline;\nfn main() {}\n')
+            if file=="sparse_decisions.rs":
+                entry="sparse_entry.rs"
+                (p/entry).write_text('pub mod rules;\npub mod sparse_decisions;\nfn main() {}\n')
+            if file=="decided_log.rs":
+                entry="decided_log_entry.rs"
+                (p/entry).write_text('pub mod rules;\npub mod decided_log;\nfn main() {}\n')
+            if file=="batch_apply.rs":
+                entry="batch_apply_entry.rs"
+                (p/entry).write_text('pub mod kv;\npub mod batch_apply;\nfn main() {}\n')
+            proc=subprocess.run(command+[str(p/entry)],cwd=p,
+                                capture_output=True,text=True,timeout=120)
+            output=proc.stdout+"\n"+proc.stderr
+            (OUT/(name+".log")).write_text(output)
+            m=re.search(r"verification results::\s*(\d+) verified,\s*(\d+) errors?",output)
+            ok=proc.returncode!=0 and m is not None and int(m[2])>0
+            line=f"{name}: {'REJECTED (proof error)' if ok else 'FAIL (not a proof rejection)'}; exit={proc.returncode}; counts={m.groups() if m else None}"
+            print(line,flush=True)
+            summary.append((ok,line))
+    (OUT/"summary.txt").write_text("\n".join(x[1] for x in summary)+"\n")
+    return 0 if all(x[0] for x in summary) else 1
+if __name__=="__main__":
+    raise SystemExit(main())

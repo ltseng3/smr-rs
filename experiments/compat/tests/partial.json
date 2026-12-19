@@ -1,0 +1,97 @@
+{
+  "synthetic": true,
+  "trial_id": "synthetic-mini-open-001",
+  "case": {
+    "client_hosts": 2,
+    "total_clients": 2,
+    "transport_batch": 64,
+    "duration_seconds": 1,
+    "offered_ops_s": 128,
+    "client_protocol": "scalar",
+    "send_lag_us": 5000,
+    "request_timeout": 10,
+    "keys": 64,
+    "write_pct": 50,
+    "key_bytes": 4,
+    "value_bytes": 8,
+    "warmup_seconds": 0,
+    "drain_gap_seconds": 2
+  },
+  "expected_hosts_in_order": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "records": [
+    {
+      "node": 0,
+      "trial_id": "synthetic-mini-open-001",
+      "clients": 1,
+      "measurement_seconds": 1,
+      "scheduled_measurement_ns": 1800000000000000000,
+      "start_late_ns": 10000,
+      "drain_ns": 0,
+      "bin_ns": 10000,
+      "errors": 0,
+      "process_cpu_seconds": 0.001,
+      "max_worker_cpu_seconds": 0.001,
+      "scheduled": 64,
+      "sent": 64,
+      "sent_groups": 1,
+      "unsent": 0,
+      "unknown": 0,
+      "rejected": 0,
+      "pool_missed": 0,
+      "pacing_missed": 0,
+      "pre_send_failed": 0,
+      "max_dispatch_lag_ns": 100000,
+      "completed": 64,
+      "reads": 32,
+      "writes": 32,
+      "late": 0,
+      "histogram": {
+        "99": 60,
+        "199": 4
+      },
+      "sent_wire_bytes": 1029,
+      "received_wire_bytes": 448
+    },
+    {
+      "node": 1,
+      "trial_id": "synthetic-mini-open-001",
+      "clients": 1,
+      "measurement_seconds": 1,
+      "scheduled_measurement_ns": 1800000000000000000,
+      "start_late_ns": 10000,
+      "drain_ns": 2000000,
+      "bin_ns": 10000,
+      "errors": 0,
+      "process_cpu_seconds": 0.001,
+      "max_worker_cpu_seconds": 0.001,
+      "scheduled": 64,
+      "sent": 64,
+      "sent_groups": 1,
+      "unsent": 0,
+      "unknown": 2,
+      "rejected": 0,
+      "pool_missed": 0,
+      "pacing_missed": 0,
+      "pre_send_failed": 0,
+      "max_dispatch_lag_ns": 100000,
+      "completed": 61,
+      "reads": 31,
+      "writes": 30,
+      "late": 1,
+      "histogram": {
+        "299": 61
+      },
+      "sent_wire_bytes": 1029,
+      "received_wire_bytes": 434
+    }
+  ]
+}

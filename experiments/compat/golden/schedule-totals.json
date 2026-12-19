@@ -1,0 +1,18 @@
+{
+  "meaning": "Static scheduled opportunities assuming no losses. Tail is a final short group, 0 if evenly divisible. Counts do not predict delivery.",
+  "sockets": 384,
+  "sockets_r0": 128,
+  "sockets_r1": 128,
+  "sockets_r2": 128,
+  "ops_s": 1300000,
+  "warm_ops": 2600000,
+  "warm_groups": 40632,
+  "warm_r0_ops": 866666,
+  "warm_r1_ops": 866668,
+  "warm_r2_ops": 866666,
+  "measured_ops": 13000000,
+  "measured_groups": 203136,
+  "measured_r0_ops": 4333330,
+  "measured_r1_ops": 4333330,
+  "measured_r2_ops": 4333340
+}

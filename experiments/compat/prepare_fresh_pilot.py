@@ -1,156 +1,199 @@
 #!/usr/bin/env python3
-"""PI convenience: local clones, host mapping, frozen plan and Bash session file.
-
-No SSH, host installation, remote build, provisioning or live workload.
-This script is read from the guide branch; trials use the accepted I1.3 SHA.
-"""
+"""PI launcher for the node0 CloudLab profile. Only 'setup' installs packages."""
 import argparse
-import getpass
-import ipaddress
+import fcntl
 import json
 import os
 from pathlib import Path
-import re
-import shlex
+import pwd
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 INFRA = "268271c89441c23e61ff0fc24321bd1d51b8f7e6"
 DONOR = "b0b058dc8ae3227ba235836b41edb1a4f4905053"
-ROLES = {1: "replica", 2: "replica", 3: "replica", 4: "controller",
-         6: "client", 7: "client", 8: "client"}
+ROOT = Path.home() / "smr-pilot"
+S = ROOT / "sources/smr-rs"
+D = ROOT / "sources/rabia-rs"
+C = S / "experiments/compat"
 
 
-def checkout(path, url, revision, branch=None):
-    if not path.exists():
-        args = ["git", "clone"]
-        if branch:
-            args += ["--branch", branch]
-        subprocess.run(args+[url, str(path)], check=True)
-    top = subprocess.check_output(["git", "-C", str(path), "rev-parse", "--show-toplevel"], text=True).strip()
-    if Path(top).resolve() != path.resolve():
-        raise ValueError(f"Not a standalone checkout: {path}")
-    if subprocess.check_output(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"], text=True):
-        raise ValueError(f"Checkout is not clean: {path}; choose a different --sources directory")
-    if subprocess.run(["git", "-C", str(path), "cat-file", "-e", revision + "^{commit}"],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        subprocess.run(["git", "-C", str(path), "fetch", "origin", revision], check=True)
-    subprocess.run(["git", "-C", str(path), "checkout", "--detach", revision], check=True)
-
-
-def parse_mapping(lines, user):
-    nodes = {}
-    for line in lines:
-        fields = line.partition("#")[0].split()
-        if not fields:
-            continue
-        if len(fields) != 3:
-            raise ValueError("Expected: logical_id management_ssh_host experiment_ipv4")
-        node, host, address = fields
-        if not node.isdecimal() or int(node) not in ROLES or int(node) in nodes:
-            raise ValueError(f"Invalid or duplicate node ID: {node}")
-        node = int(node)
-        if host.startswith("REPLACE_") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host):
-            raise ValueError(f"Enter actual management SSH hostname for node {node}")
-        ip = ipaddress.IPv4Address(address)
-        if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local:
-            raise ValueError(f"Use actual experiment LAN IPv4 for node {node}")
-        nodes[node] = dict(id=node, role=ROLES[node], ssh_host=host, tcp_ip=str(ip))
-    if set(nodes) != set(ROLES):
-        raise ValueError("Exactly seven logical IDs required: 1 2 3 4 6 7 8")
-    return dict(nodes=[nodes[n] for n in ROLES], replicas=[1, 2, 3], clients=[6, 7, 8],
+def topology(count, user):
+    if count not in (5, 6, 7):
+        raise ValueError("Use 5, 6 or 7 nodes, including node0")
+    # Frozen I1.3 uses logical controller 4 and clients 6/7/8.
+    ids = (4, 1, 2, 3, 6, 7, 8)[:count]
+    nodes = []
+    for physical, logical in enumerate(ids):
+        ip = f"10.10.1.{physical + 1}"
+        role = "controller" if physical == 0 else "replica" if physical < 4 else "client"
+        nodes.append(dict(id=logical, role=role, ssh_host=ip, tcp_ip=ip))
+    return dict(nodes=nodes, replicas=[1, 2, 3], clients=list(ids[4:]),
                 controller_node_id=4, ssh_user=user, peer_port=7000, client_port=8000)
 
 
-def prompt_mapping():
-    print("Enter the management SSH hostname and actual experiment LAN IPv4 for each node.")
-    print("Example only: node1.example.org 10.10.1.1 (do not copy an example hostname).")
-    print("Logical node 4 must be THIS controller; use the actual six other SSH hosts.")
-    lines = []
-    for node, role in ROLES.items():
-        line = input(f"Node {node} ({role}) SSH_HOST LAN_IP: ").strip()
-        lines.append(f"{node} {line}")
-    return lines
+def check_controller():
+    name = socket.gethostname().split(".")[0]
+    if name != "node0":
+        raise ValueError(f"Logged into {name}. Use the node0 SSH command from this reservation.")
+    interfaces = json.loads(subprocess.check_output(["ip", "-j", "address"]))
+    if not any(a.get("local") == "10.10.1.1" for dev in interfaces if "UP" in dev.get("flags", [])
+               for a in dev.get("addr_info", [])):
+        raise ValueError("node0 needs 10.10.1.1 on an UP interface. Check the profile LAN.")
 
 
-def write_env(path, variables):
-    # Source only this locally generated private Bash file; quote every value.
-    with path.open("x") as f:
-        f.write("# PI-only private session environment. Source in Bash.\n")
-        f.write("umask 077\nexport PYTHONDONTWRITEBYTECODE=1 LC_ALL=C\n")
-        for key, value in variables.items():
-            f.write(f"{key}={shlex.quote(str(value))}\n")
-        f.write('PI=(python3 -B "$C/pi_stage.py" --pi-execute --donor "$D" --work "$PRIVATE" '
-                '--topology "$TOPO" --infra-revision "$INFRA_REV" --ssh-user "$SSH_USER")\n')
-        f.write('if [ -n "$IDENTITY" ]; then PI+=(--identity "$IDENTITY"); fi\n')
-        f.write('B0=(--plan-dir "$PRIVATE/block0")\n')
+def sources():
+    if not (shutil.which("git") and shutil.which("ssh") and Path("/etc/ssl/certs/ca-certificates.crt").is_file()):
+        apt = ["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120"]
+        subprocess.run(apt + ["update"], check=True)
+        subprocess.run(apt + ["install", "-y", "git", "openssh-client", "ca-certificates"], check=True)
+    S.parent.mkdir(exist_ok=True)
+    for root, rev in ((S, INFRA), (D, DONOR)):
+        if root.exists():
+            continue  # the pinned runner checks the local revision and clean status
+        print(f"Cloning {root.name} ...", flush=True)
+        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+            checkout = Path(tmp) / root.name
+            branch = ["--branch", "infra/i1-pilot"] if root == S else []
+            subprocess.run(["git", "clone", *branch, f"https://github.com/ltseng3/{root.name}.git", checkout], check=True)
+            subprocess.run(["git", "-C", checkout, "checkout", "--detach", rev], check=True)
+            checkout.rename(root)
+
+
+def start(count, user, fresh):
+    current = ROOT / "current"
+    if current.exists() and not fresh:
+        raise ValueError(f"Session exists at {current.resolve()}. Inspect it first. "
+                         f"After confirming all jobs have stopped, use setup {count} --new for a fresh attempt.")
+    if current.exists() and not current.is_symlink():
+        raise ValueError(f"Expected a session link at {current}. Leaving it alone.")
+    doc = topology(count, user)
+    runs = ROOT / "runs"
+    runs.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=runs, prefix=f"n{count}-"))
+    (work / "topology.json").write_text(json.dumps(doc, indent=2) + "\n")
+    shutil.copyfile(__file__, work / "pilot.py")
+    link = work / "next"
+    link.symlink_to(work)
+    link.replace(current)
+    print(f"Session {work}", flush=True)
+    for i, node in enumerate(doc["nodes"]):
+        print(f"  node{i}  {node['tcp_ip']}  {node['role']}  (logical ID {node['id']})", flush=True)
+    sources()
+    if count == 7:
+        for block in (0, 1):
+            run_script(C / "plan.py", "--donor", D, "--topology", work / "topology.json",
+                       "--block", str(block), "--out", work / f"block{block}")
+    return work
+
+
+def run_script(script, *args):
+    # The pinned entry points import their sibling Python files.
+    subprocess.run([sys.executable, "-B", script, *args], check=True)
+
+
+def functional(work, stage, doc):
+    """Use the frozen stage receipts and smoke checks without creating a B0 plan."""
+    if stage not in ("setup", "preflight", "smoke"):
+        raise ValueError("Five and six nodes support setup and smoke only. Matched B0 requires seven.")
+    sys.path[:0] = [str(C), str(D / "experiments")]
+    from cluster import Topology
+    from pi_stage import run_stage
+    from plan import git_revision, read, verify
+
+    git_revision(S, INFRA)
+    verify(D, checkout=True)
+    Topology.from_doc(doc)
+    args = SimpleNamespace(work=work, stage=stage, allow_setup=stage == "setup", arm=None,
+                           donor=D, ssh_user=doc["ssh_user"], identity=None, infra_revision=INFRA)
+    plan = dict(schema="node0.functional-only", block=0, server=DONOR, requested_topology=doc)
+    if run_stage(args, plan, read(C / "golden/cap128-only.json"), doc):
+        raise ValueError(f"{stage} did not pass")
+
+
+def stage(work, action, user, block=0, extra=()):
+    doc = json.loads((work / "topology.json").read_text())
+    count = len(doc["nodes"])
+    if doc != topology(count, user):
+        raise ValueError("Unexpected topology or login. Check the current session.")
+    if (work / "BLOCKED").exists():
+        raise ValueError(f"Previous stage incomplete. Inspect {work}/BLOCKED/attempt and logs.")
+    if action in ("setup", "preflight", "smoke"):
+        print(f"Running {action}. Log: {work / action / 'controller.log'}", flush=True)
+    if count < 7:
+        functional(work, action, doc)
+        if action == "smoke":
+            print(f"Functional pilot complete. Save {work} before releasing the reservation.")
+    elif action == "pair":
+        order = json.loads((work / f"block{block}/planned.json").read_text())["proposed_order"]
+        run_script(C / "pair.py", *(work / f"e0-b{block}-{arm}" for arm in order),
+                   "--out", work / f"pair{block}.json")
+    else:
+        run_script(C / "pi_stage.py", action, "--pi-execute", "--donor", D, "--work", work,
+                   "--topology", work / "topology.json", "--infra-revision", INFRA, "--ssh-user", user,
+                   "--plan-dir", work / f"block{block}", *(["--allow-setup"] if action == "setup" else []), *extra)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--sources", type=Path, default=Path.home()/"smr-i13-sources")
-    p.add_argument("--session-env", type=Path, default=Path.home()/"i13-pilot.env")
-    p.add_argument("--host-map", type=Path, help="existing private 7-row 'ID SSH_HOST LAN_IP' file")
-    p.add_argument("--ssh-user", default=getpass.getuser())
-    p.add_argument("--identity", type=Path, help="existing authorized controller-local private key path; optional")
+    commands = p.add_subparsers(dest="action", required=True)
+    setup = commands.add_parser("setup", help="install missing prerequisites on all nodes and preflight")
+    setup.add_argument("nodes", type=int, choices=(5, 6, 7))
+    setup.add_argument("--new", action="store_true", help="start a new session, keeping the old one")
+    commands.add_parser("smoke")
+    commands.add_parser("baseline")
+    cal = commands.add_parser("calibrate")
+    cal.add_argument("rate", choices=("650000", "1000000", "1300000"))
+    for action in ("e0", "pair"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("block", type=int, choices=(0, 1))
+        if action == "e0":
+            cmd.add_argument("arm", choices=("A", "A-prime"))
     a = p.parse_args()
-    if sys.version_info < (3, 11):
-        raise ValueError("Install Python >=3.11 before running")
-    if os.geteuid() == 0:
-        raise ValueError("Run as your normal CloudLab user, not root")
-    if not a.ssh_user or a.ssh_user.startswith("-") or any(c.isspace() for c in a.ssh_user):
-        raise ValueError("Invalid SSH username")
+    if sys.version_info < (3, 11) or os.geteuid() == 0:
+        raise ValueError("Use Python 3.11+ as your normal CloudLab user on node0")
+    user = pwd.getpwuid(os.getuid()).pw_name
     os.umask(0o077)
     sys.dont_write_bytecode = True
-    source_root = a.sources.expanduser().resolve()
-    session_env = a.session_env.expanduser().absolute()
-    if session_env.exists() or session_env.is_symlink():
-        raise ValueError(f"Session file already exists: {session_env}; use another --session-env, never overwrite")
-    if source_root == session_env or source_root in session_env.parents:
-        raise ValueError("Keep the session environment outside source checkouts")
-    identity = a.identity.expanduser().resolve() if a.identity else None
-    if identity and not identity.is_file():
-        raise ValueError(f"Key path not found: {identity}")
-    source_root.mkdir(parents=True, exist_ok=True)
-    d, s = source_root/"rabia-rs", source_root/"smr-rs"
-    print("Preparing pinned source checkouts (local only) ...", flush=True)
-    checkout(d, "https://github.com/ltseng3/rabia-rs.git", DONOR)
-    checkout(s, "https://github.com/ltseng3/smr-rs.git", INFRA, "infra/i1-pilot")
-    c = s/"experiments/compat"
-    for path in (d/"experiments/cluster.py", c/"plan.py", c/"pi_stage.py"):
-        if not path.is_file():
-            raise ValueError(f"Missing pinned source: {path}")
-
-    # Explicit path to the cloned donor; never require a caller's PYTHONPATH.
-    sys.path.insert(0, str(d/"experiments"))
-    from cluster import Topology
-
-    lines = a.host_map.expanduser().read_text().splitlines() if a.host_map else prompt_mapping()
-    doc = parse_mapping(lines, a.ssh_user)
-    Topology.from_doc(doc)
-    # One local output directory per attempt; no reuse/overwrite.
-    private = Path(tempfile.mkdtemp(prefix="i13-pilot.", dir=Path.home())).resolve()
-    print(f"Private session: {private}", flush=True)
-    host_map, topo = private/"hosts.txt", private/"topology.json"
-    host_map.write_text("\n".join(lines)+"\n")
-    topo.write_text(json.dumps(doc, indent=2)+"\n")
-    subprocess.run([sys.executable, "-B", str(c/"plan.py"), "--donor", str(d),
-                    "--topology", str(topo), "--block", "0", "--out", str(private/"block0")],
-                   check=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-    variables = dict(D=d, S=s, C=c, PRIVATE=private, HOST_MAP=host_map, TOPO=topo,
-                     SSH_USER=a.ssh_user, IDENTITY=identity or "", INFRA_REV=INFRA, DONOR_REV=DONOR)
-    write_env(private/"session.env", variables)
-    write_env(session_env, variables)
-    print("\nLocal preparation complete; no remote hosts contacted and no experiment started.")
-    print(f"Open/review the topology: python3 -m json.tool {shlex.quote(str(topo))}")
-    print("In Bash, load your session with:\n  source "+shlex.quote(str(session_env)))
-    print('Next (only after reviewing the mapping/SSH prerequisites):\n  "${PI[@]}" setup "${B0[@]}" --allow-setup')
+    os.environ.update(PYTHONDONTWRITEBYTECODE="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    os.environ.pop("PYTHONPATH", None)
+    check_controller()
+    ROOT.mkdir(exist_ok=True)
+    with (ROOT / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another pilot command is running on node0")
+        if a.action == "setup":
+            work = start(a.nodes, user, a.new)
+            stage(work, "setup", user)
+            stage(work, "preflight", user)
+            print(f"Setup and preflight passed. Review the map and {work / 'preflight/run/inventory.json'}.")
+            print("Next: python3 ~/smr-pilot/pilot.py smoke")
+            return
+        work = (ROOT / "current").resolve()
+        if not (work / "topology.json").is_file():
+            raise ValueError("No session found. Run setup first.")
+        extra = ()
+        if a.action == "calibrate":
+            extra = ("--rate", a.rate)
+        if a.action == "e0":
+            extra = ("--arm", a.arm)
+        stage(work, a.action, user, getattr(a, "block", 0), extra)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as exc:
-        print(f"Preparation stopped: {exc}", file=sys.stderr)
+    except (OSError, ValueError, ImportError, subprocess.CalledProcessError) as exc:
+        print(f"STOP: {exc}", file=sys.stderr)
+        marker = ROOT / "current/BLOCKED/attempt"
+        if marker.is_file():
+            log = Path(marker.read_text().strip()) / "controller.log"
+            if log.is_file():
+                print(f"Last lines of {log}", file=sys.stderr)
+                print("\n".join(log.read_text(errors="replace").splitlines()[-12:]), file=sys.stderr)
         sys.exit(1)

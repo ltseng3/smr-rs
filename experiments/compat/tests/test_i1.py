@@ -346,27 +346,30 @@ class ArchiveTests(unittest.TestCase):
 
 
 class PairTests(unittest.TestCase):
+    def make_pair(self,root):
+        planned=fixture_plan(root)
+        for i,name in enumerate(("A","A-prime")):
+            d=root/name
+            (d/"analysis").mkdir(parents=True)
+            ep=1800000000000000000+i*100*10**9
+            path=d/"run.tar.gz"
+            synthetic_archive(path,planned,trial=str(i)*32,cluster_id=i+123,epoch=ep)
+            with Archive(path) as ar:
+                private,shared=inspect(ar,planned)
+            private.update(archive_path=str(path),plan_path=str(d/"plan.json"),analysis_revision="synthetic-revision")
+            shared["analysis_revision"]="synthetic-revision"
+            invocation=dict(stage="e0",arm=name,block=0,exit=0,analysis_exit=0,begin_ns=ep-10**9,end_ns=ep+20*10**9,
+                run_dir=str(d/"run"),archive_path=str(path),infra_revision="synthetic-revision",server_revision=planned["server"],
+                argv=["dummy","--out",str(d/"run"),"--suite",str(d/"suite.json"),"--topology",str(d/"topology.json")])
+            for file,data in (("analysis/shareable.json",shared),("analysis/private.json",private),
+                              ("invocation.json",invocation),("plan.json",planned)):
+                (d/file).write_text(json.dumps(data))
+        return root/"A",root/"A-prime"
+
     def test_pair_without_hashes_and_contradictions(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            planned=fixture_plan(root)
-            for i,name in enumerate(("A","A-prime")):
-                d=root/name
-                (d/"analysis").mkdir(parents=True)
-                ep=1800000000000000000+i*100*10**9
-                path=d/"run.tar.gz"
-                synthetic_archive(path,planned,trial=str(i)*32,cluster_id=i+123,epoch=ep)
-                with Archive(path) as ar:
-                    private,shared=inspect(ar,planned)
-                private.update(archive_path=str(path),plan_path=str(d/"plan.json"),analysis_revision="synthetic-revision")
-                shared["analysis_revision"]="synthetic-revision"
-                invocation=dict(stage="e0",arm=name,block=0,exit=0,begin_ns=ep-10**9,end_ns=ep+20*10**9,
-                    run_dir=str(d/"run"),archive_path=str(path),infra_revision="synthetic-revision",server_revision=planned["server"],
-                    argv=["dummy","--out",str(d/"run"),"--suite",str(d/"suite.json"),"--topology",str(d/"topology.json")])
-                for file,data in (("analysis/shareable.json",shared),("analysis/private.json",private),
-                                  ("invocation.json",invocation),("plan.json",planned)):
-                    (d/file).write_text(json.dumps(data))
-            first,second=root/"A",root/"A-prime"
+            first,second=self.make_pair(root)
             self.assertFalse(compare(first,second)["issues"])
             # A copied private session retains its original paths and IDs.
             moved=root/"relocated"
@@ -398,6 +401,42 @@ class PairTests(unittest.TestCase):
                 print("pair rejects",label)
             self.assertTrue(compare(second,first)["issues"])
 
+
+    def test_pair_requires_both_integer_zero_exits(self):
+        with tempfile.TemporaryDirectory() as td:
+            first,second=self.make_pair(Path(td))
+            positive=compare(first,second)
+            self.assertEqual(positive["issues"],[])
+            self.assertEqual(positive["ratio_second_over_first"],1.0)
+            for i,arm in enumerate((first,second)):
+                path=arm/"invocation.json"
+                good=read(path)
+                for field,step in (("exit","controller execution"),("analysis_exit","analysis execution")):
+                    for tag,value in (("failed",1),("negative",-1),("missing",None),("null",None),
+                                      ("false",False),("true",True),("float",0.0),("string","0"),
+                                      ("list",[]),("object",{})):
+                        with self.subTest(arm=arm.name,field=field,case=tag):
+                            receipt=dict(good)
+                            if tag=="missing":
+                                del receipt[field]
+                            else:
+                                receipt[field]=value
+                            path.write_text(json.dumps(receipt))
+                            try:
+                                result=compare(first,second)
+                                self.assertEqual(result["matching_gate"],"not established")
+                                self.assertIsNone(result["ratio_second_over_first"])
+                                self.assertEqual(result["trial_ids"],positive["trial_ids"])
+                                self.assertEqual(result["arm_summaries"],positive["arm_summaries"])
+                                observed="missing" if tag=="missing" else json.dumps(value)
+                                self.assertEqual(result["issues"],[
+                                    f"{('first','second')[i]} arm {arm.name} trial {positive['trial_ids'][i]}: "
+                                    f"{step} (invocation.{field}) expected integer zero, got {observed}"])
+                                self.assertEqual(read(path),receipt)
+                            finally:
+                                path.write_text(json.dumps(good))
+            self.assertEqual(compare(first,second),positive)
+            print("pair rejects 40 invalid receipt values across both arms and steps; ratios withheld")
 
 if __name__=="__main__":
     unittest.main(verbosity=2)

@@ -33,7 +33,13 @@ def compare(a,b):
                     test(int(conf[0])==p.get("cluster_id") and int(conf[1])==m["case"]["seed"],label+" raw cluster/seed")
                 test(ar.json("source.json")==p["source"] and ar.json("inventory.json")==p["inventory"]
                      and ar.json("topology.json")==p["topology"],label+" raw run records")
-            test(o["stage"]=="e0" and o["exit"]==0,label+" invocation")
+            test(o["stage"]=="e0",label+" invocation stage")
+            for field,step in (("exit","controller execution"),("analysis_exit","analysis execution")):
+                value=o.get(field)
+                if type(value) is not int or value!=0:
+                    observed=json.dumps(value) if field in o else "missing"
+                    issues.append(f"{label} arm {o.get('arm')} trial {trial}: {step} "
+                                  f"(invocation.{field}) expected integer zero, got {observed}")
             # Compare paths as originally recorded, not their current absolute
             # location: the PI may copy the private session to another machine.
             recorded_run=Path(o["run_dir"])

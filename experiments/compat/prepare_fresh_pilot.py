@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-INFRA = "6a9d3082d56d6da96ff91d6856c527d3d60ca02f"
+INFRA = "8b9a7f8579149a55c93c03936a79ae2ee92e4f4d"
 DONOR = "b0b058dc8ae3227ba235836b41edb1a4f4905053"
 ROOT = Path.home() / "smr-pilot"
 S = ROOT / "sources/smr-rs"

@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-from plan import HERE, PINS, read, require, role_check, verify, write, client_ids
+from plan import HERE, PINS, read, require, role_check, verify, write, client_ids, check_client_cores
 from check import reconcile, posint
 
 Q=shlex.quote
@@ -21,7 +21,7 @@ LIFETIME=("parsed_groups","parsed_ops","reply_groups","reply_ops","short_replies
 
 def settings(a):
     require(a.rate in (650000,1000000,1300000),"rate")
-    require(a.driver_cores in (3,6) and a.responders in (1,4,8),"resource grid")
+    require(a.driver_cores in (3,6,12) and a.responders in (1,4,8),"resource grid")
     require(0<=a.delay_us<=1000000 and 0<=a.slow_us and a.delay_us+a.slow_us<=1000000,"delay")
     return dict(rate=a.rate,driver_cores=a.driver_cores,responders_per_target=a.responders,
                 delay_us=a.delay_us,extra_slow_target_3_us=a.slow_us,kind="calibration; not COMPAT",
@@ -121,8 +121,12 @@ def run_pi(a, config, clock=time):
     from metrics import host_offer_rate
     from driver_pool import split_config
     topo=Topology.from_doc(read(a.preflight/"topology.json")[0])
-    role_check(topo)
+    client_nodes=role_check(topo)
     preflight=read(a.preflight/"inventory.json")
+    counts={len(preflight[str(n)]["client_cpus"]) for n in client_nodes}
+    require(len(counts)==1,"inconsistent client CPU allocation")
+    allocation=check_client_cores(client_nodes,counts.pop())
+    require(a.driver_cores<=allocation,"driver cores exceed preflight client allocation")
     remote=Remote(a.ssh_user,a.identity,local_node_id=4)
     nodes=topo.active()
     servers=tuple(topo.by_id(n) for n in topo.replicas)
@@ -194,7 +198,7 @@ def run_pi(a, config, clock=time):
     phase="preflight"
     try:
         # Scientific preflight of port/routing/placement, not deployment audit.
-        inventory=run.preflight(remote,[topo],dict(suite,client_cores=6),a.out)
+        inventory=run.preflight(remote,[topo],dict(suite,client_cores=allocation),a.out)
         for node in nodes:
             old=preflight[str(node.id)]
             require(all(inventory[node.id].get(k)==old.get(k) for k in ("boot_id","server_cpus","client_cpus","data_interface")),"allocation/placement changed")

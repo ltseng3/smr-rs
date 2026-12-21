@@ -11,7 +11,7 @@ import copy
 import tempfile
 import sys
 
-from plan import PINS, read, require, write, GOLD, verify, client_ids
+from plan import PINS, read, require, write, GOLD, verify, client_ids, check_client_cores
 
 COUNTS = ("scheduled","sent","sent_groups","unsent","pacing_missed","pool_missed",
           "pre_send_failed","completed","reads","writes","late","rejected","unknown",
@@ -65,6 +65,14 @@ def reconcile(case, records, expected, trial, start, schedule):
         for k in ("process_cpu_seconds","max_worker_cpu_seconds"):
             v=row.get(k)
             test(type(v) in (int,float) and math.isfinite(v) and v>=0,k)
+        workers=row.get("worker_cpu_seconds")
+        if workers is not None or case.get("client_cores")==12:
+            ok=(isinstance(workers,list) and len(workers)==len(schedule[n])
+                and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in workers))
+            test(ok,"worker_cpu_coverage")
+            if ok and all(type(row.get(k)) in (int,float) for k in ("process_cpu_seconds","max_worker_cpu_seconds")):
+                test(math.isclose(sum(workers),row["process_cpu_seconds"],rel_tol=1e-9,abs_tol=1e-9)
+                     and math.isclose(max(workers),row["max_worker_cpu_seconds"],rel_tol=1e-9,abs_tol=1e-9),"worker_cpu_accounting")
         h=Counter()
         raw_hist=row.get("histogram")
         hist_ok=isinstance(raw_hist,dict)
@@ -240,6 +248,7 @@ def inspect(archive, plan):
     require(isinstance(manifest,dict),"missing manifest")
     case=plan["case"]
     clients=client_ids(plan["requested_topology"])
+    allocation=check_client_cores(clients,case["client_cores"])
     client_set={str(n) for n in clients}
     note(case["client_hosts"]==len(clients)
          and plan["roles"]==dict(controller=4,replicas=[1,2,3],clients=list(clients))
@@ -265,7 +274,7 @@ def inspect(archive, plan):
     note(requested==[plan["requested_topology"]],"requested topology differs from plan")
     note(isinstance(source,dict) and source.get("commit")==PINS["upstream"] and source.get("controller")==4
          and source.get("clock_tolerance_ms")==100,"source identity")
-    expected_suite=dict(read(GOLD/"cap128-only.json"), repetitions=1, seed=case["seed"],queue_capacity=65536)
+    expected_suite=dict(read(GOLD/"cap128-only.json"), repetitions=1, seed=case["seed"],queue_capacity=65536,client_cores=allocation)
     note(suite==expected_suite,"resolved suite")
     note(isinstance(topo,list) and len(topo)==1 and topo[0].get("replicas")==[1,2,3] and topo[0].get("clients")==list(clients)
          and topo[0].get("controller_node_id")==4,"topology")
@@ -294,7 +303,7 @@ def inspect(archive, plan):
             if n=="4":
                 continue
             cpus=r.get("server_cpus" if n in {"1","2","3"} else "client_cpus")
-            note(isinstance(cpus,list) and all(posint(v) for v in cpus) and len(set(cpus))==(8 if n in {"1","2","3"} else 6),"CPU placement "+n)
+            note(isinstance(cpus,list) and all(posint(v) for v in cpus) and len(cpus)==len(set(cpus))==(8 if n in {"1","2","3"} else allocation),"CPU placement "+n)
             if n in {"1","2","3"}:
                 profile_cpus=r.get("profile_cpus")
                 note(isinstance(profile_cpus,list) and len(profile_cpus)<=1 and all(posint(v) for v in profile_cpus)

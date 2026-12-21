@@ -143,6 +143,36 @@ class Controller(unittest.TestCase):
         self.assertTrue((self.root / "current/cal-650000-d6-r8-delay0-slow0/SUCCESS").is_file())
         self.assertEqual(len(calls),4)
 
+    def test_twelve_core_launcher_and_prerequisites(self):
+        calls=self.simulate()
+        # This remains a distinct configuration with its own session.
+        self.invoke("setup","5","--client-cores","12")
+        work=(self.root/"current").resolve()
+        self.assertIn("n5-c12-",work.name)
+        planned=json.loads((work/"block0/planned.json").read_text())
+        self.assertEqual(planned["case"]["client_cores"],12)
+        self.assertEqual(len(planned["worker_schedule"]),12)
+        self.invoke("smoke")
+        for rate in ("650000","1000000","1300000"):
+            with self.assertRaisesRegex(ValueError,"required earlier stage incomplete"):
+                self.invoke("baseline")
+            self.invoke("calibrate",rate)
+            argv=calls[-1]
+            self.assertEqual(argv[argv.index("--driver-cores")+1],"12")
+            self.assertTrue((work/f"cal-{rate}-d12-r8-delay0-slow0/SUCCESS").is_file())
+        # No host calls after accidental plan/preflight allocation drift.
+        suite=work/"preflight/suite.json"
+        before=suite.read_text()
+        suite.write_text(json.dumps(dict(client_cores=6)))
+        count=len(calls)
+        with self.assertRaisesRegex(ValueError,"allocation differs"):
+            self.invoke("baseline")
+        self.assertEqual(len(calls),count)
+        suite.write_text(before)
+        with self.assertRaisesRegex(ValueError,"only for five nodes"):
+            self.invoke("setup","6","--client-cores","12","--new")
+        self.assertEqual((self.root/"current").resolve(),work)
+
     def test_failed_setup_stops_and_preserves(self):
         calls = self.simulate(fail=True)
         with self.assertRaisesRegex(ValueError, "setup did not pass"):

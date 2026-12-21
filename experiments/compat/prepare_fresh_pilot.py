@@ -68,7 +68,9 @@ def sources():
             checkout.rename(root)
 
 
-def start(count, user, fresh):
+def start(count, user, fresh, client_cores=6):
+    if client_cores == 12 and count != 5:
+        raise ValueError("The twelve-core diagnostic is only for five nodes")
     current = ROOT / "current"
     if current.exists() and not fresh:
         raise ValueError(f"Session exists at {current.resolve()}. Inspect it first. "
@@ -78,20 +80,20 @@ def start(count, user, fresh):
     doc = topology(count, user)
     runs = ROOT / "runs"
     runs.mkdir(exist_ok=True)
-    work = Path(tempfile.mkdtemp(dir=runs, prefix=f"n{count}-"))
+    work = Path(tempfile.mkdtemp(dir=runs, prefix=f"n{count}-" if client_cores==6 else f"n{count}-c{client_cores}-"))
     (work / "topology.json").write_text(json.dumps(doc, indent=2) + "\n")
     (work / "infra-revision").write_text(INFRA + "\n")
     shutil.copyfile(__file__, work / "pilot.py")
     link = work / "next"
     link.symlink_to(work)
     link.replace(current)
-    print(f"Session {work}", flush=True)
+    print(f"Session {work}; {client_cores} driver cores per client host", flush=True)
     for i, node in enumerate(doc["nodes"]):
         print(f"  node{i}  {node['tcp_ip']}  {node['role']}  (logical ID {node['id']})", flush=True)
     sources()
     for block in (0, 1):
         run_script(C / "plan.py", "--donor", D, "--topology", work / "topology.json",
-                   "--block", str(block), "--out", work / f"block{block}")
+                   "--block", str(block), "--out", work / f"block{block}", "--client-cores", str(client_cores))
     return work
 
 
@@ -126,6 +128,7 @@ def main():
     commands = p.add_subparsers(dest="action", required=True)
     setup = commands.add_parser("setup", help="install missing prerequisites on all nodes and preflight")
     setup.add_argument("nodes", type=int, choices=(5, 6, 7))
+    setup.add_argument("--client-cores",type=int,choices=(6,12),default=6,help="12 for the five-node client-capacity diagnostic")
     setup.add_argument("--new", action="store_true", help="start a new session, keeping the old one")
     commands.add_parser("smoke")
     commands.add_parser("baseline")
@@ -152,7 +155,7 @@ def main():
         except BlockingIOError:
             raise ValueError("Another pilot command is running on node0")
         if a.action == "setup":
-            work = start(a.nodes, user, a.new)
+            work = start(a.nodes, user, a.new, a.client_cores)
             stage(work, "setup", user)
             stage(work, "preflight", user)
             print(f"Setup and preflight passed. Review the map and {work / 'preflight/run/inventory.json'}.")

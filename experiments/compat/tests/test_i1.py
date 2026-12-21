@@ -182,19 +182,19 @@ def synthetic_topology(client_count=3):
                    role="replica" if n<4 else "controller" if n==4 else "client") for n in (1,2,3,4,*clients)])
 
 
-def fixture_plan(root,block=0,client_count=3):
+def fixture_plan(root,block=0,client_count=3,client_cores=6):
     path=root/"topology.json"
     path.write_text(json.dumps(synthetic_topology(client_count)))
     out=root/"plan"
-    plan(D,out,block,path)
+    plan(D,out,block,path,client_cores)
     return read(out/"planned.json")
 
 
-def synthetic_inventory(topo):
+def synthetic_inventory(topo,client_cores=6):
     return {str(n["id"]):dict(hostname=n["ssh_host"],boot_id=f"synthetic-{n['id']}",cpu_info="synthetic lscpu",
         uname="synthetic",tcp_ip=n["tcp_ip"],ssh_host=n["ssh_host"],data_interface="synthetic0",data_link_type="ether",
         **(dict(server_cpus=list(range(8)),client_cpus=[],profile_cpus=[8],rust="synthetic Rust 1.99.1")
-            if n["role"]=="replica" else dict(client_cpus=list(range(6)),server_cpus=[],profile_cpus=[6])
+            if n["role"]=="replica" else dict(client_cpus=list(range(client_cores)),server_cpus=[],profile_cpus=[client_cores])
             if n["role"]=="client" else {})) for n in topo["nodes"]}
 
 
@@ -212,8 +212,8 @@ def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=
     put("topology-requested.json",[topo])
     remote="/tmp/rabia-synthetic-"+trial
     put("source.json",dict(commit=planned["server"],controller=4,clock_tolerance_ms=100,remote_dir=remote))
-    put("suite.json",dict(read(HERE.parent/"golden/cap128-only.json"),repetitions=1,queue_capacity=65536,seed=case["seed"]))
-    put("inventory.json",synthetic_inventory(topo))
+    put("suite.json",dict(read(HERE.parent/"golden/cap128-only.json"),repetitions=1,queue_capacity=65536,seed=case["seed"],client_cores=case["client_cores"]))
+    put("inventory.json",synthetic_inventory(topo,case["client_cores"]))
     # Deliberately omit all binary hashes. Under D11 this is a valid control.
     put("clock-preflight.json",{str(n):[-100,100] for n in clients})
     manifest=dict(case=case,trial_id=trial,start_ns=epoch,valid=False,execution_complete=True,
@@ -257,6 +257,8 @@ def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=
                    unsent=0,pacing_missed=0,pool_missed=0,pre_send_failed=0,completed=ops,reads=ops//2,
                    writes=ops-ops//2,late=0,rejected=0,unknown=0,histogram={"199":ops},
                    sent_wire_bytes=0 if invalid and n==6 else 16*ops+5*groups,received_wire_bytes=3*ops)
+            if case["client_cores"]==12:
+                r.update(worker_cpu_seconds=[.25]*12,process_cpu_seconds=3.0,max_worker_cpu_seconds=.25)
             records.append(r)
             put(root+"node.log","READY\nRESULT "+json.dumps(r)+"\n")
     put(folder+"/client-results.json",records)
@@ -348,8 +350,8 @@ class ArchiveTests(unittest.TestCase):
 
 
 class PairTests(unittest.TestCase):
-    def make_pair(self,root,client_count=3):
-        planned=fixture_plan(root,client_count=client_count)
+    def make_pair(self,root,client_count=3,client_cores=6):
+        planned=fixture_plan(root,client_count=client_count,client_cores=client_cores)
         for i,name in enumerate(("A","A-prime")):
             d=root/name
             (d/"analysis").mkdir(parents=True)
@@ -394,6 +396,39 @@ class PairTests(unittest.TestCase):
                 result=compare(roots[a][0],roots[b][1])
                 self.assertIn("same planned configuration/seed",result["issues"])
                 self.assertIsNone(result["ratio_second_over_first"])
+
+    def test_twelve_core_archives_and_pairing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            twelve=root/"twelve"; twelve.mkdir()
+            six=root/"six"; six.mkdir()
+            first,second=self.make_pair(twelve,1,12)
+            result=compare(first,second)
+            self.assertEqual(result["issues"],[],result)
+            old,_=self.make_pair(six,1,6)
+            mixed=compare(old,second)
+            self.assertIn("same planned configuration/seed",mixed["issues"])
+            self.assertIsNone(mixed["ratio_second_over_first"])
+            planned=read(first/"plan.json")
+            for label,mutate in (
+                ("six_core_inventory",lambda fs:fs.update({"inventory.json":json.dumps(synthetic_inventory(planned["requested_topology"],6))})),
+                ("missing_worker_cpu",lambda fs: self.mutate_worker(fs,lambda row:row.pop("worker_cpu_seconds"))),
+                ("wrong_worker_count",lambda fs: self.mutate_worker(fs,lambda row:row["worker_cpu_seconds"].pop())),
+                ("wrong_cpu_sum",lambda fs: self.mutate_worker(fs,lambda row:row.update(process_cpu_seconds=5.0)))):
+                files=synthetic_files(planned)
+                mutate(files)
+                archive=root/(label+".tar.gz")
+                archive_files(archive,files)
+                with Archive(archive) as ar:
+                    _,shared=inspect(ar,planned)
+                self.assertFalse(shared["archival_candidate"],label)
+
+    @staticmethod
+    def mutate_worker(files,mutate):
+        path="raw/node-6/"+"0"*32+"/client/node.log"
+        row=json.loads(files[path].splitlines()[1][7:])
+        mutate(row)
+        files[path]="READY\nRESULT "+json.dumps(row)+"\n"
 
     def test_pair_without_hashes_and_contradictions(self):
         with tempfile.TemporaryDirectory() as td:

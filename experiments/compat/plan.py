@@ -62,6 +62,12 @@ def role_check(topo):
     return client_ids(dataclasses.asdict(topo))
 
 
+def check_client_cores(clients, cores):
+    require(type(cores) is int and (cores == 6 or (cores == 12 and len(clients) == 1)),
+            "Use six client cores, or twelve with the five-node pilot")
+    return cores
+
+
 def split(case, targets):
     """Independent arithmetic for the existing equal-host socket allocation."""
     rows = []
@@ -94,7 +100,7 @@ def split(case, targets):
     return rows
 
 
-def plan(d, out, block, topology=None):
+def plan(d, out, block, topology=None, client_cores=6):
     verify(d)
     require(0 <= block <= (2**63-2026)//1000003, "invalid block")
     sys.path.insert(0, str(d / "experiments"))
@@ -105,16 +111,18 @@ def plan(d, out, block, topology=None):
     topology = topology or d / "experiments/topologies/apt8_three_matched.json"
     topo = Topology.load(topology)
     clients = role_check(topo)
+    check_client_cores(clients, client_cores)
     requested_topology=json.loads(json.dumps(dataclasses.asdict(topo)))
     out.mkdir(parents=True)
     suite = read(d / "experiments/suites/batch128.json")
     suite["consensus_batches"] = [128]
     require(suite == read(GOLD / "cap128-only.json"), "cap-only difference")
     write(out/"cap128-only.json", suite)
+    suite["client_cores"] = client_cores
     suite["seed"] = 2026 + 1000003*block
     write(out/"suite.json", suite)
     closed = dict(suite, offered_ops_s=[0], total_clients=[96,192,384,576,768])
-    require(dict(closed, seed=2026) == read(GOLD/"closed-sweep.json"), "closed suite difference")
+    require(dict(closed, seed=2026, client_cores=6) == read(GOLD/"closed-sweep.json"), "closed suite difference")
     write(out/"closed-sweep.json", closed)
     def dry(name, path, extra=()):
         args = [sys.executable, "-B", "experiments/run.py", "--dry-run", "--topology", str(topology),
@@ -127,7 +135,7 @@ def plan(d, out, block, topology=None):
         write(out/f"{name}-command.json", dict(argv=args, exit=p.returncode))
         return cases[0]
     case = dry("open", out/"suite.json")
-    require(dict(case, seed=2026)==dict(read(GOLD/"case-r0.json"), client_hosts=len(clients)), "resolved case differs")
+    require(dict(case, seed=2026)==dict(read(GOLD/"case-r0.json"), client_hosts=len(clients), client_cores=client_cores), "resolved case differs")
     env = run.server_env(case)
     require(env==dict(line.split("=",1) for line in (GOLD/"server.env").read_text().splitlines()), "server env differs")
     require(len(env)==26, "environment cardinality")
@@ -148,7 +156,7 @@ def plan(d, out, block, topology=None):
         require(rows==golden, "B0 schedule differs")
     for n,(offset,count) in offsets.items():
         cfg=dict(clients=count,offset=offset,host_offer_rate=host_offer_rate(case,offset,count),targets=targets[n])
-        for row, shard in zip([r for r in rows if r["node"]==n],split_config(cfg,6),strict=True):
+        for row, shard in zip([r for r in rows if r["node"]==n],split_config(cfg,client_cores),strict=True):
             require((row["sockets"],row["global_offset"],row["ops_s"]) ==
                     (shard["clients"],shard["offset"],shard["host_offer_rate"]), "worker split mismatch")
             require(all(row[f"sockets_r{i}"]==shard["targets"].count(i) for i in range(3)), "worker targets mismatch")
@@ -186,5 +194,6 @@ if __name__=="__main__":
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--block",type=int,default=0)
     p.add_argument("--topology",type=Path)
+    p.add_argument("--client-cores",type=int,choices=(6,12),default=6)
     a=p.parse_args()
-    plan(a.donor.resolve(),a.out.resolve(),a.block,a.topology.resolve() if a.topology else None)
+    plan(a.donor.resolve(),a.out.resolve(),a.block,a.topology.resolve() if a.topology else None, a.client_cores)

@@ -25,6 +25,7 @@ def run_stage(a, planned, suite, topology, call=subprocess.call):
     w=a.work.resolve()
     stage=a.stage
     block=planned["block"]
+    allocation=suite.get("client_cores",6)
     require(stage!="setup" or a.allow_setup,"setup requires explicit --allow-setup")
     require(not (w/"BLOCKED").exists(),"session running or failed; PI must inspect/resolve before further host actions")
     name=stage
@@ -36,7 +37,7 @@ def run_stage(a, planned, suite, topology, call=subprocess.call):
     else:
         require(a.arm is None,"arm only for E0")
     prerequisites={"setup":[], "preflight":[], "smoke":["preflight"], "calibrate":["preflight","smoke"],
-                   "baseline":["preflight","smoke",*[f"cal-{rate}-d6-r8-delay0-slow0" for rate in (650000,1000000,1300000)]],
+                   "baseline":["preflight","smoke",*[f"cal-{rate}-d{allocation}-r8-delay0-slow0" for rate in (650000,1000000,1300000)]],
                    "e0":["baseline"]}
     require(stage in prerequisites,"stage")
     if stage in ("setup","preflight","smoke","calibrate","baseline"):
@@ -44,6 +45,7 @@ def run_stage(a, planned, suite, topology, call=subprocess.call):
     if stage=="setup":
         require(not (w/"preflight").exists(),"setup belongs before preflight in a new session")
     if stage not in ("setup","preflight"):
+        require((w/"preflight/suite.json").is_file() and read(w/"preflight/suite.json").get("client_cores",6)==allocation,"session client CPU allocation differs from preflight or missing")
         require((w/"preflight/topology.json").is_file() and read(w/"preflight/topology.json")==topology,"session topology differs from preflight or missing")
     for earlier in prerequisites[stage]:
         require((w/earlier/"SUCCESS").is_file(),"required earlier stage incomplete: "+earlier)
@@ -141,7 +143,7 @@ def main():
     p.add_argument("--identity",type=Path)
     p.add_argument("--arm",choices=("A","A-prime"))
     p.add_argument("--rate",type=int,default=1300000)
-    p.add_argument("--driver-cores",type=int,default=6)
+    p.add_argument("--driver-cores",type=int,help="defaults to the planned client allocation")
     p.add_argument("--responders",type=int,default=8)
     p.add_argument("--delay-us",type=int,default=0)
     p.add_argument("--slow-us",type=int,default=0)
@@ -160,15 +162,18 @@ def main():
     from cluster import Topology
     from run import cases
     import dataclasses
-    from plan import role_check
+    from plan import role_check, check_client_cores
     topo=Topology.load(a.topology)
-    role_check(topo)
+    check_client_cores(role_check(topo),suite["client_cores"])
     topology=json.loads(json.dumps(dataclasses.asdict(topo)))
     require(topology==planned["requested_topology"],"topology changed after planning")
     require(planned["schema"]=="i1.plan.v2" and planned["server"]==PINS["upstream"] and
             cases(dict(suite,repetitions=1),topo)==[planned["case"]],"plan/suite differs")
     if a.stage=="calibrate":
         from calibrate import settings
+        if a.driver_cores is None:
+            a.driver_cores=suite["client_cores"]
+        require(a.driver_cores<=suite["client_cores"],"driver cores exceed planned client allocation")
         settings(a)
     return run_stage(a,planned,suite,topology)
 

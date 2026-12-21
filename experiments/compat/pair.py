@@ -3,7 +3,7 @@ import argparse
 import json
 import math
 from pathlib import Path
-from plan import PINS, read, client_ids
+from plan import PINS, read, client_ids, check_client_cores
 from check import Archive, posint
 
 
@@ -22,6 +22,7 @@ def compare(a,b):
             o=read(d/"invocation.json")
             planned=read(d/"plan.json")
             clients=client_ids(planned["requested_topology"])
+            allocation=check_client_cores(clients,planned["case"]["client_cores"])
             client_set={str(n) for n in clients}
             hosts={"1","2","3","4"}|client_set
             m=p["manifest"]
@@ -86,7 +87,7 @@ def compare(a,b):
                 if n in {"1","2","3"}:
                     test(len(inv.get("server_cpus",[]))==8 and isinstance(inv.get("profile_cpus"),list) and bool(inv.get("rust")),label+" replica placement "+n)
                 if n in client_set:
-                    test(len(inv.get("client_cpus",[]))==6,label+" client placement "+n)
+                    test(len(inv.get("client_cpus",[]))==allocation,label+" client placement "+n)
             arms.append((x,p,o,planned))
         except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
             issues.append(label+" missing or malformed essential record ("+type(exc).__name__+")")

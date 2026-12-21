@@ -35,16 +35,16 @@ class FakeRemote:
     def command(self,*args,**kwargs): return "simulated host counter snapshot"
 
 
-def simulate(root,mode,client_count=3,rate=1300000):
+def simulate(root,mode,client_count=3,rate=1300000,client_cores=6):
     """Run real calibration control flow with all host functions replaced."""
     pre=root/"preflight"
     pre.mkdir(exist_ok=True)
     topo=synthetic_topology(client_count)
-    inv=synthetic_inventory(topo)
+    inv=synthetic_inventory(topo,client_cores)
     save(pre/"topology.json",[topo]); save(pre/"inventory.json",inv)
     clock=Clock()
     a=types.SimpleNamespace(preflight=pre,donor=D,rate=rate,ssh_user="no-host",identity=None,
-                            out=root/mode,driver_cores=6,responders=8,delay_us=500,slow_us=2000)
+                            out=root/mode,driver_cores=client_cores,responders=8,delay_us=500,slow_us=2000)
     launches=[];stops=[];collected=[];gates=[];polls=[]
     raw_info=[]
     def start(_,node,path,argv,watchdog):
@@ -102,6 +102,8 @@ def simulate(root,mode,client_count=3,rate=1300000):
                          max_dispatch_lag_ns=0,scheduled=ops,sent=ops,sent_groups=groups,unsent=0,pacing_missed=0,pool_missed=0,
                          pre_send_failed=0,completed=ops,reads=ops//2,writes=ops-ops//2,late=0,rejected=0,unknown=0,
                          histogram={"199":ops},sent_wire_bytes=16*ops+5*groups,received_wire_bytes=3*ops)
+                if client_cores==12 and mode!="missing-worker-cpu":
+                    row.update(worker_cpu_seconds=[.25]*12,process_cpu_seconds=3.0,max_worker_cpu_seconds=.25)
                 # At 1.3M tails are never singleton.
                 (path/"node.log").write_text("READY\nRESULT "+json.dumps(row)+"\n")
             else:
@@ -180,6 +182,17 @@ class CalibrationLifecycle(unittest.TestCase):
                     self.assertEqual(rc,1,m)
                     self.assertFalse(m["measurement_valid"])
 
+    def test_twelve_core_calibration(self):
+        with tempfile.TemporaryDirectory() as td:
+            for rate in (650000,1000000,1300000):
+                for mode in ("valid","missing-worker-cpu","collection-failure"):
+                    root=Path(td)/f"{rate}-{mode}"
+                    root.mkdir()
+                    rc,m,launches,*_=simulate(root,mode,1,rate,12)
+                    self.assertEqual(rc,0 if mode=="valid" else 1,m)
+                    self.assertEqual(len(launches),25)
+                    self.assertEqual(m["measurement_valid"],mode=="valid")
+
     def test_delayed_lifecycle(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
@@ -199,11 +212,12 @@ class StageTests(unittest.TestCase):
     def args(self,w,stage):
         return types.SimpleNamespace(work=w,donor=D,stage=stage,allow_setup=stage=="setup",arm="A" if stage=="e0" else None,
             rate=1300000,driver_cores=6,responders=8,delay_us=0,slow_us=0,ssh_user="synthetic",identity=None,infra_revision="synthetic-revision")
-    def mark_prereqs(self,w,client_count=3):
-        for stage in ("preflight","smoke","cal-650000-d6-r8-delay0-slow0","cal-1000000-d6-r8-delay0-slow0","cal-1300000-d6-r8-delay0-slow0","baseline"):
+    def mark_prereqs(self,w,client_count=3,client_cores=6):
+        for stage in ("preflight","smoke",*[f"cal-{rate}-d{client_cores}-r8-delay0-slow0" for rate in (650000,1000000,1300000)],"baseline"):
             (w/stage).mkdir(parents=True,exist_ok=True)
             (w/stage/"SUCCESS").touch()
         save(w/"preflight/topology.json",synthetic_topology(client_count))
+        save(w/"preflight/suite.json",dict(client_cores=client_cores))
     def test_fail_closed_each_stage(self):
         for stage in ("setup","preflight","smoke","calibrate","baseline","e0"):
             with tempfile.TemporaryDirectory() as td:
@@ -214,10 +228,11 @@ class StageTests(unittest.TestCase):
                 name=stage if stage!="calibrate" else "cal-1300000-d6-r8-delay0-slow0"
                 if (w/name).exists():
                     (w/name/"SUCCESS").unlink()
-                    if stage=="preflight": (w/name/"topology.json").unlink()
+                    if stage=="preflight":
+                        (w/name/"topology.json").unlink(); (w/name/"suite.json").unlink()
                     (w/name).rmdir()
                 if stage=="setup":
-                    (w/"preflight/SUCCESS").unlink(); (w/"preflight/topology.json").unlink(); (w/"preflight").rmdir()
+                    (w/"preflight/SUCCESS").unlink(); (w/"preflight/topology.json").unlink(); (w/"preflight/suite.json").unlink(); (w/"preflight").rmdir()
                 calls=[]
                 def fail(argv,**kw):
                     calls.append(argv)
@@ -256,14 +271,14 @@ class StageTests(unittest.TestCase):
                     pi_stage.run_stage(self.args(w,"smoke"),planned,{},synthetic_topology(),call=call)
 
     def test_successful_stages_and_analysis_failure(self):
-        for clients in (1,2,3):
-            with self.subTest(clients=clients):
-                self.exercise_stages(clients)
+        for clients,cores in ((1,6),(2,6),(3,6),(1,12)):
+            with self.subTest(clients=clients,cores=cores):
+                self.exercise_stages(clients,cores)
 
-    def exercise_stages(self,client_count):
+    def exercise_stages(self,client_count,client_cores=6):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            planned=fixture_plan(root,client_count=client_count)
+            planned=fixture_plan(root,client_count=client_count,client_cores=client_cores)
             suite=json.loads((root/"plan/suite.json").read_text())
             topo=synthetic_topology(client_count)
             w=root/"session"
@@ -291,6 +306,7 @@ class StageTests(unittest.TestCase):
                 return 0
             for stage,rate in (("preflight",0),("smoke",0),("calibrate",650000),("calibrate",1000000),("calibrate",1300000),("baseline",0),("e0",0)):
                 a=self.args(w,stage)
+                a.driver_cores=client_cores
                 if rate: a.rate=rate
                 self.assertEqual(pi_stage.run_stage(a,planned,suite,topo,call=call),0,stage)
                 self.assertFalse((w/"BLOCKED").exists())
@@ -300,7 +316,7 @@ class StageTests(unittest.TestCase):
             # stage failure even when the controller returned success.
             for mode in ("missing-archive","analysis-failed","controller-failed-with-archive"):
                 w=root/mode
-                self.mark_prereqs(w,client_count)
+                self.mark_prereqs(w,client_count,client_cores)
                 (w/"baseline/SUCCESS").unlink(); (w/"baseline").rmdir()
                 seen=[]
                 def failed(argv,**kw):

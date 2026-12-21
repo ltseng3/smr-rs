@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-from plan import HERE, PINS, read, require, role_check, verify, write
+from plan import HERE, PINS, read, require, role_check, verify, write, client_ids
 from check import reconcile, posint
 
 Q=shlex.quote
@@ -33,6 +33,9 @@ def validate_collection(out, ledger):
     case=ledger["case"]
     start=ledger.get("start_ns")
     uid=ledger["trial_id"]
+    clients=client_ids(read(out/"topology.json")[0])
+    count, extra=divmod(case["total_clients"],len(clients))
+    expected_clients={n:count+(i<extra) for i,n in enumerate(clients)}
     expected=ledger["expected_roles"]
     paths={f"node-{r['node']}/{uid}/{r['role']}":r for r in expected}
     raw=out/"raw"
@@ -41,9 +44,12 @@ def validate_collection(out, ledger):
     issues=[]
     rows=[]
     responders=[]
-    schedule={}
     totals=Counter()
     targets=Counter()
+    roles={(n,"client") for n in clients}|{(n,f"echo-{i}") for n in (1,2,3)
+            for i in range(ledger["config"]["responders_per_target"])}
+    if len(expected)!=len(roles) or {(r["node"],r["role"]) for r in expected}!=roles:
+        issues.append("planned participant coverage")
     if found!=set(paths):
         issues.append("unexpected or missing participant directories")
     for path,r in paths.items():
@@ -66,7 +72,6 @@ def validate_collection(out, ledger):
                 records=[json.loads(l[7:]) for l in log if l.startswith("RESULT ")]
                 require(len(records)==1 and records[0]["node"]==r["node"],"client RESULT identity/count")
                 rows.append(records[0])
-                schedule[r["node"]]=r["measured_worker_ops"]
             else:
                 records=[json.loads(l[5:]) for l in log if l.startswith("ECHO ")]
                 require(len(records)==1 and isinstance(records[0],dict),"missing/duplicate ECHO")
@@ -85,7 +90,7 @@ def validate_collection(out, ledger):
             issues.append(f"{path}: {exc}")
     # Use the planned schedule even when a client record is missing.
     schedule={r["node"]:r["measured_worker_ops"] for r in expected if r["role"]=="client"}
-    report=reconcile(case,rows,{n:128 for n in (6,7,8)},uid,start+4*NS if posint(start) else None,schedule) if set(schedule)=={6,7,8} else dict(consistency="unestablished",summary=None)
+    report=reconcile(case,rows,expected_clients,uid,start+4*NS if posint(start) else None,schedule) if set(schedule)==set(clients) else dict(consistency="unestablished",summary=None)
     if len(responders)!=sum(r["role"]!="client" for r in expected):
         issues.append("responder coverage incomplete")
     if any(targets[n]==0 for n in (1,2,3)):
@@ -194,8 +199,8 @@ def run_pi(a, config, clock=time):
             old=preflight[str(node.id)]
             require(all(inventory[node.id].get(k)==old.get(k) for k in ("boot_id","server_cpus","client_cpus","data_interface")),"allocation/placement changed")
         write(a.out/"topology.json",[read(a.preflight/"topology.json")[0]])
-        plan=run.client_plan(topo,384)
-        targets=run.target_plan(topo,384)
+        plan=run.client_plan(topo,case["total_clients"])
+        targets=run.target_plan(topo,case["total_clients"])
         for n in servers:
             cpus=inventory[n.id]["server_cpus"][:a.responders]
             require(len(cpus)==a.responders,"responder CPU allocation")
@@ -291,7 +296,7 @@ def run_pi(a, config, clock=time):
         ledger["collection_errors"]=run.collect_sweep(remote,nodes,root,a.out)
         transfer_ok=set(ledger["collection_errors"])=={n.id for n in nodes} and not any(ledger["collection_errors"].values())
         report=validate_collection(a.out,ledger)
-        ledger["collection_success"]=transfer_ok and len(ledger["expected_roles"])==3+3*a.responders and not report["missing_files"]
+        ledger["collection_success"]=transfer_ok and len(ledger["expected_roles"])==len(clients)+3*a.responders and not report["missing_files"]
         ledger["measurement_valid"]=bool(ledger["execution_complete"] and ledger["cleanup_success"] and ledger["collection_success"]
                                          and not ledger["errors"] and not report["issues"] and (a.out/"before.json").is_file() and (a.out/"after.json").is_file())
         write(a.out/"accounting.json",report)

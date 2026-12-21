@@ -3,10 +3,10 @@ import argparse
 import json
 import math
 from pathlib import Path
-from plan import PINS, read
+from plan import PINS, read, client_ids
 from check import Archive, posint
 
-HOSTS={"1","2","3","4","6","7","8"}
+
 
 
 def compare(a,b):
@@ -21,6 +21,9 @@ def compare(a,b):
             p=read(d/"analysis/private.json")
             o=read(d/"invocation.json")
             planned=read(d/"plan.json")
+            clients=client_ids(planned["requested_topology"])
+            client_set={str(n) for n in clients}
+            hosts={"1","2","3","4"}|client_set
             m=p["manifest"]
             trial=m["trial_id"]
             raw=d/"run.tar.gz"
@@ -59,8 +62,11 @@ def compare(a,b):
             test(planned==p.get("plan") and planned["case"]==m.get("case")==x.get("case")
                  and planned["block"]==x.get("block")==o.get("block")
                  and planned["proposed_order"]==x.get("proposed_order"),label+" plan/workload")
+            test(planned["case"]["client_hosts"]==len(clients)
+                 and planned["roles"]==dict(controller=4,replicas=[1,2,3],clients=list(clients))
+                 and set(p["role_configs"])==client_set,label+" client coverage")
             test(bool(trial) and trial==p.get("trial_id")==x.get("trial_id")
-                 and all(p["role_configs"][n].get("trial_id")==trial for n in ("6","7","8"))
+                 and all(p["role_configs"][n].get("trial_id")==trial for n in client_set)
                  and p.get("cluster_id") is not None and p["cluster_id"]==x.get("cluster_id"),label+" trial identities")
             test(x.get("archival_candidate") is True and x.get("upstream_verdict")==x.get("replay_verdict")=="OK"
                  and x.get("profile_completeness")=="complete" and x.get("independent",{}).get("consistency")=="consistent"
@@ -73,13 +79,13 @@ def compare(a,b):
             test(all(k in summary and k in m["summary"] and summary[k]==m["summary"][k]
                      for k in ("completed","late","rejected","unknown","unsent","p50_ms","p95_ms","p99_ms"))
                  and math.isclose(summary["client_observed_goodput"],m["summary"]["ops_per_second"],rel_tol=1e-12),label+" recorded summary")
-            test(set(p["inventory"])==HOSTS and set(p["sampler_cpus"])=={"1","2","3"},label+" inventory and sampler coverage")
-            for n in HOSTS:
+            test(set(p["inventory"])==hosts and set(p["sampler_cpus"])=={"1","2","3"},label+" inventory and sampler coverage")
+            for n in hosts:
                 inv=p["inventory"][n]
                 test(all(isinstance(inv.get(k),str) and inv[k] for k in ("hostname","boot_id","cpu_info","uname","tcp_ip","ssh_host","data_interface","data_link_type")),label+" host "+n)
                 if n in {"1","2","3"}:
                     test(len(inv.get("server_cpus",[]))==8 and isinstance(inv.get("profile_cpus"),list) and bool(inv.get("rust")),label+" replica placement "+n)
-                if n in {"6","7","8"}:
+                if n in client_set:
                     test(len(inv.get("client_cpus",[]))==6,label+" client placement "+n)
             arms.append((x,p,o,planned))
         except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
@@ -95,11 +101,14 @@ def compare(a,b):
         test([ox["arm"],oy["arm"]]==pl["proposed_order"] and posint(ox.get("end_ns")) and posint(oy.get("begin_ns"))
              and ox["end_ns"]<=oy["begin_ns"],"recorded order and non-overlap")
         test(px["topology"]==py["topology"] and px["sampler_cpus"]==py["sampler_cpus"],"same topology and sampler placement")
-        for n in HOSTS:
+        # Compare the actual placements only if both plans describe the
+        # same participants. A different client count is a different E0 block.
+        client_set={str(n) for n in client_ids(pl["requested_topology"])}
+        for n in sorted(set(px["inventory"]) & set(py["inventory"])):
             fields=("hostname","boot_id","tcp_ip","ssh_host","data_interface","data_link_type","uname")
             if n in {"1","2","3"}:
                 fields+=("server_cpus","profile_cpus","rust")
-            if n in {"6","7","8"}:
+            if n in client_set:
                 fields+=("client_cpus",)
             test(all(px["inventory"][n].get(k)==py["inventory"][n].get(k) for k in fields),"host placement "+n)
     ratio=None

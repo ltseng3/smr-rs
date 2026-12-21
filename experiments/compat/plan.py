@@ -1,6 +1,7 @@
 """I1.2 offline-only planner. No deployment or remote calls."""
 import argparse
 import csv
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -44,22 +45,37 @@ def verify(d, *, checkout=False):
         require((d/"experiments/run.py").is_file(),"missing upstream source snapshot")
 
 
+def client_ids(doc):
+    """One controller, three replicas, one to three dedicated client hosts."""
+    clients = tuple(doc["clients"])
+    require(clients in ((6,), (6, 7), (6, 7, 8))
+            and tuple(doc["replicas"]) == (1, 2, 3)
+            and doc["controller_node_id"] == 4, "unsupported pilot topology")
+    roles = {1: "replica", 2: "replica", 3: "replica", 4: "controller",
+             **{n: "client" for n in clients}}
+    require(len(doc["nodes"]) == len(roles)
+            and {n["id"]: n["role"] for n in doc["nodes"]} == roles, "pilot role membership")
+    return clients
+
+
 def role_check(topo):
-    require(tuple(topo.replicas) == (1, 2, 3) and tuple(topo.clients) == (6, 7, 8)
-            and topo.controller_node_id == 4 and len(topo.nodes) == 7, "not B0 matched topology")
+    return client_ids(dataclasses.asdict(topo))
 
 
 def split(case, targets):
-    """Independent arithmetic; targets indexed by host, from validated rotation."""
+    """Independent arithmetic for the existing equal-host socket allocation."""
     rows = []
-    for h, node in enumerate((6, 7, 8)):
-        rate = case["offered_ops_s"] * (h+1) // 3 - case["offered_ops_s"] * h // 3
+    cursor = 0
+    total = case["total_clients"]
+    for node, assigned in targets.items():
+        count = len(assigned)
+        rate = case["offered_ops_s"] * (cursor+count) // total - case["offered_ops_s"] * cursor // total
         p = 0
-        for w in range(6):
-            n = 128 // 6 + (w < 128 % 6)
-            t = targets[node][p:p+n]
-            r = rate * (p+n) // 128 - rate * p // 128
-            row = dict(node=node, worker=w, global_offset=128*h+p, sockets=n, ops_s=r,
+        for w in range(case["client_cores"]):
+            n = count // case["client_cores"] + (w < count % case["client_cores"])
+            t = assigned[p:p+n]
+            r = rate * (p+n) // count - rate * p // count
+            row = dict(node=node, worker=w, global_offset=cursor+p, sockets=n, ops_s=r,
                        **{f"sockets_r{i}": t.count(i) for i in range(3)})
             for phase, duration in (("warm", case["warmup_seconds"]), ("measured", case["duration_seconds"])):
                 ops = r*duration
@@ -73,6 +89,8 @@ def split(case, targets):
                             **{f"{phase}_r{i}_ops":distribution[i] for i in range(3)}})
             rows.append(row)
             p += n
+        cursor += count
+    require(cursor == total, "socket schedule coverage")
     return rows
 
 
@@ -86,8 +104,7 @@ def plan(d, out, block, topology=None):
     from metrics import host_offer_rate
     topology = topology or d / "experiments/topologies/apt8_three_matched.json"
     topo = Topology.load(topology)
-    role_check(topo)
-    import dataclasses
+    clients = role_check(topo)
     requested_topology=json.loads(json.dumps(dataclasses.asdict(topo)))
     out.mkdir(parents=True)
     suite = read(d / "experiments/suites/batch128.json")
@@ -110,19 +127,25 @@ def plan(d, out, block, topology=None):
         write(out/f"{name}-command.json", dict(argv=args, exit=p.returncode))
         return cases[0]
     case = dry("open", out/"suite.json")
-    require(dict(case, seed=2026)==read(GOLD/"case-r0.json"), "resolved case differs")
+    require(dict(case, seed=2026)==dict(read(GOLD/"case-r0.json"), client_hosts=len(clients)), "resolved case differs")
     env = run.server_env(case)
     require(env==dict(line.split("=",1) for line in (GOLD/"server.env").read_text().splitlines()), "server env differs")
     require(len(env)==26, "environment cardinality")
     offsets = run.client_plan(topo,384)
     targets = run.target_plan(topo,384)
-    # Each host repeats a rotated 0,1,2 sequence because the scheduler visits all hosts per round.
-    independent = {n:[(128*h+i)%3 for i in range(128)] for h,n in enumerate((6,7,8))}
-    require(targets==independent and offsets=={6:(0,128),7:(128,128),8:(256,128)}, "target/offset difference")
+    count = 384 // len(clients)
+    # Independent witnesses for the donor's deterministic least-loaded
+    # rotation at 384 sockets. Two clients have an asymmetric target mix.
+    rotations = {1: ((0,1,2),), 2: ((0,2,2),(1,1,0)), 3: ((0,1,2),(2,0,1),(1,2,0))}
+    independent = {n:[rotations[len(clients)][h][i%3] for i in range(count)]
+                   for h,n in enumerate(clients)}
+    require(targets==independent and offsets=={n:(h*count,count) for h,n in enumerate(clients)}, "target/offset difference")
+    require(all(sum(t.count(i) for t in targets.values())==128 for i in range(3)), "replica socket balance")
     rows = split(case,targets)
-    with (GOLD/"schedule.csv").open() as f:
-        golden = [{k:int(v) for k,v in row.items()} for row in csv.DictReader(f)]
-    require(rows==golden, "schedule differs")
+    if len(clients)==3:
+        with (GOLD/"schedule.csv").open() as f:
+            golden = [{k:int(v) for k,v in row.items()} for row in csv.DictReader(f)]
+        require(rows==golden, "B0 schedule differs")
     for n,(offset,count) in offsets.items():
         cfg=dict(clients=count,offset=offset,host_offer_rate=host_offer_rate(case,offset,count),targets=targets[n])
         for row, shard in zip([r for r in rows if r["node"]==n],split_config(cfg,6),strict=True):
@@ -130,8 +153,12 @@ def plan(d, out, block, topology=None):
                     (shard["clients"],shard["offset"],shard["host_offer_rate"]), "worker split mismatch")
             require(all(row[f"sockets_r{i}"]==shard["targets"].count(i) for i in range(3)), "worker targets mismatch")
     totals={k:sum(r[k] for r in rows) for k in rows[0] if k not in ("node","worker","global_offset","measured_tail_ops","warm_tail_ops")}
-    expected=read(GOLD/"schedule-totals.json")
-    require(all(totals[k]==v for k,v in expected.items() if k!="meaning"), "schedule totals differ")
+    require(totals["sockets"]==case["total_clients"] and totals["ops_s"]==case["offered_ops_s"]
+            and totals["measured_ops"]==case["offered_ops_s"]*case["duration_seconds"]
+            and totals["warm_ops"]==case["offered_ops_s"]*case["warmup_seconds"], "schedule totals differ")
+    if len(clients)==3:
+        expected=read(GOLD/"schedule-totals.json")
+        require(all(totals[k]==v for k,v in expected.items() if k!="meaning"), "B0 schedule totals differ")
     closed_cases=[]
     for n in closed["total_clients"]:
         c=dry(f"closed-{n}",out/"closed-sweep.json",("--total-clients",str(n)))
@@ -143,14 +170,14 @@ def plan(d, out, block, topology=None):
           block=block, proposed_order=["A","A-prime"] if block%2==0 else ["A-prime","A"], case=case,
           proof=dict(profile="COMPAT",ledger_revision=PINS["documentation"],entry="VERIFICATION.md#upstream-evidence and #theorem-ledger (no fresh proof)",
                      end_to_end="open", applicable_donor_proof=None),
-          requested_topology=requested_topology, server_env=env, roles=dict(controller=4, replicas=[1,2,3], clients=[6,7,8]),
+          requested_topology=requested_topology, server_env=env, roles=dict(controller=4, replicas=[1,2,3], clients=list(clients)),
           client_plan=offsets, client_targets=targets, driver_seed=suite["seed"], server_seed=suite["seed"],
           worker_schedule=rows, totals=totals, full_enqueue_bytes=16*totals["measured_ops"]+5*totals["measured_groups"],
           gates=dict(clock_bound_ms=100,phase_late_ms=100,epoch_lead_s=5,measurement_relative_s=[4,14],
                      warm_residual=None,clean_final_snapshot=None),
           limits=dict(majority=2,active=16,merge_slots=32,app_capacity=64,reply_capacity=64,
                       horizon_slots=1000000,per_lane=62500),closed_cases=closed_cases))
-    print(f"PASS six pinned dry-runs, 26 environment settings, 18 worker schedules; block {block}")
+    print(f"PASS six pinned dry-runs, 26 environment settings, {len(rows)} worker schedules; {len(clients)} client hosts; block {block}")
 
 
 if __name__=="__main__":

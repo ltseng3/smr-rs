@@ -35,15 +35,15 @@ class FakeRemote:
     def command(self,*args,**kwargs): return "simulated host counter snapshot"
 
 
-def simulate(root,mode):
+def simulate(root,mode,client_count=3,rate=1300000):
     """Run real calibration control flow with all host functions replaced."""
     pre=root/"preflight"
     pre.mkdir(exist_ok=True)
-    topo=synthetic_topology()
+    topo=synthetic_topology(client_count)
     inv=synthetic_inventory(topo)
     save(pre/"topology.json",[topo]); save(pre/"inventory.json",inv)
     clock=Clock()
-    a=types.SimpleNamespace(preflight=pre,donor=D,rate=1300000,ssh_user="no-host",identity=None,
+    a=types.SimpleNamespace(preflight=pre,donor=D,rate=rate,ssh_user="no-host",identity=None,
                             out=root/mode,driver_cores=6,responders=8,delay_us=500,slow_us=2000)
     launches=[];stops=[];collected=[];gates=[];polls=[]
     raw_info=[]
@@ -97,7 +97,7 @@ def simulate(root,mode):
                 groups=sum((v+63)//64 for v in r["measured_worker_ops"])
                 # Fake all completed, 3-byte replies only. The lifetime responder
                 # population below includes more ops/bytes than these records.
-                row=dict(node=n,trial_id=uid,clients=128,measurement_seconds=10,scheduled_measurement_ns=(m.get("start_ns") or 0)+4*10**9,
+                row=dict(node=n,trial_id=uid,clients=r["config"]["clients"],measurement_seconds=10,scheduled_measurement_ns=(m.get("start_ns") or 0)+4*10**9,
                          bin_ns=10000,errors=0,process_cpu_seconds=1,max_worker_cpu_seconds=.25,start_late_ns=0,drain_ns=0,
                          max_dispatch_lag_ns=0,scheduled=ops,sent=ops,sent_groups=groups,unsent=0,pacing_missed=0,pool_missed=0,
                          pre_send_failed=0,completed=ops,reads=ops//2,writes=ops-ops//2,late=0,rejected=0,unknown=0,
@@ -105,7 +105,7 @@ def simulate(root,mode):
                 # At 1.3M tails are never singleton.
                 (path/"node.log").write_text("READY\nRESULT "+json.dumps(row)+"\n")
             else:
-                ops=640000  # total 15.36M, between measured and warm+measurement
+                ops=(rate*12//24)//64*64  # lifetime across all echo workers, within schedule
                 groups=ops//64
                 e=dict(scope="lifetime",parsed_groups=groups,parsed_ops=ops,reply_groups=groups,reply_ops=ops,
                        short_replies=ops//8,reply_bytes=10*ops,invalid=0,partial_eof=1,connection_errors=0,
@@ -131,7 +131,7 @@ def simulate(root,mode):
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(cluster,"Remote",FakeRemote))
         for k,v in dict(preflight=preflight,start_node=start,stop_node=stop,put=put,status=status,wait_for=wait,
-                        clock_check=lambda *a:{n:[-1,1] for n in (1,2,3,6,7,8)},collect_sweep=collect,
+                        clock_check=lambda *a:{n:[-1,1] for n in (1,2,3,*topo["clients"])},collect_sweep=collect,
                         parallel=lambda ns,fn:[fn(n) for n in ns]).items():
             stack.enter_context(patch.object(run,k,v))
         # Any accidental process or socket creation fails even with remote stubs.
@@ -163,6 +163,23 @@ class CalibrationLifecycle(unittest.TestCase):
                     self.assertTrue(m["collection_success"])
                 print("calibration",mode,"exit",rc,"execution/cleanup/collection/valid",*[m[k] for k in ("execution_complete","cleanup_success","collection_success","measurement_valid")])
 
+    def test_all_layouts_and_rates(self):
+        with tempfile.TemporaryDirectory() as td:
+            for clients in (1,2,3):
+                for rate in (650000,1000000,1300000):
+                    root=Path(td)/f"{clients}-{rate}"
+                    root.mkdir()
+                    rc,m,launches,_,_=simulate(root,"valid",clients,rate)
+                    self.assertEqual(rc,0,m)
+                    self.assertEqual(len(launches),24+clients)
+                    self.assertTrue(m["measurement_valid"])
+                for mode in ("missing-echo","collection-failure","slow-client-ready"):
+                    root=Path(td)/f"{clients}-{mode}"
+                    root.mkdir()
+                    rc,m,*_=simulate(root,mode,clients)
+                    self.assertEqual(rc,1,m)
+                    self.assertFalse(m["measurement_valid"])
+
     def test_delayed_lifecycle(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
@@ -182,11 +199,11 @@ class StageTests(unittest.TestCase):
     def args(self,w,stage):
         return types.SimpleNamespace(work=w,donor=D,stage=stage,allow_setup=stage=="setup",arm="A" if stage=="e0" else None,
             rate=1300000,driver_cores=6,responders=8,delay_us=0,slow_us=0,ssh_user="synthetic",identity=None,infra_revision="synthetic-revision")
-    def mark_prereqs(self,w):
+    def mark_prereqs(self,w,client_count=3):
         for stage in ("preflight","smoke","cal-650000-d6-r8-delay0-slow0","cal-1000000-d6-r8-delay0-slow0","cal-1300000-d6-r8-delay0-slow0","baseline"):
             (w/stage).mkdir(parents=True,exist_ok=True)
             (w/stage/"SUCCESS").touch()
-        save(w/"preflight/topology.json",synthetic_topology())
+        save(w/"preflight/topology.json",synthetic_topology(client_count))
     def test_fail_closed_each_stage(self):
         for stage in ("setup","preflight","smoke","calibrate","baseline","e0"):
             with tempfile.TemporaryDirectory() as td:
@@ -239,11 +256,16 @@ class StageTests(unittest.TestCase):
                     pi_stage.run_stage(self.args(w,"smoke"),planned,{},synthetic_topology(),call=call)
 
     def test_successful_stages_and_analysis_failure(self):
+        for clients in (1,2,3):
+            with self.subTest(clients=clients):
+                self.exercise_stages(clients)
+
+    def exercise_stages(self,client_count):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            planned=fixture_plan(root)
+            planned=fixture_plan(root,client_count=client_count)
             suite=json.loads((root/"plan/suite.json").read_text())
-            topo=synthetic_topology()
+            topo=synthetic_topology(client_count)
             w=root/"session"
             calls=[]
             def call(argv,**kw):
@@ -278,7 +300,7 @@ class StageTests(unittest.TestCase):
             # stage failure even when the controller returned success.
             for mode in ("missing-archive","analysis-failed","controller-failed-with-archive"):
                 w=root/mode
-                self.mark_prereqs(w)
+                self.mark_prereqs(w,client_count)
                 (w/"baseline/SUCCESS").unlink(); (w/"baseline").rmdir()
                 seen=[]
                 def failed(argv,**kw):

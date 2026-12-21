@@ -11,7 +11,7 @@ import copy
 import tempfile
 import sys
 
-from plan import PINS, read, require, write, GOLD, verify
+from plan import PINS, read, require, write, GOLD, verify, client_ids
 
 COUNTS = ("scheduled","sent","sent_groups","unsent","pacing_missed","pool_missed",
           "pre_send_failed","completed","reads","writes","late","rejected","unknown",
@@ -239,6 +239,11 @@ def inspect(archive, plan):
     manifest=get(manifests[0])
     require(isinstance(manifest,dict),"missing manifest")
     case=plan["case"]
+    clients=client_ids(plan["requested_topology"])
+    client_set={str(n) for n in clients}
+    note(case["client_hosts"]==len(clients)
+         and plan["roles"]==dict(controller=4,replicas=[1,2,3],clients=list(clients))
+         and set(plan["client_plan"])==set(plan["client_targets"])==client_set,"planned client coverage")
     note(manifest.get("case")==case,"case differs from plan")
     note(manifest.get("client_plan")==plan["client_plan"],"client plan differs")
     note(manifest.get("client_targets")==plan["client_targets"],"target plan differs")
@@ -262,7 +267,7 @@ def inspect(archive, plan):
          and source.get("clock_tolerance_ms")==100,"source identity")
     expected_suite=dict(read(GOLD/"cap128-only.json"), repetitions=1, seed=case["seed"],queue_capacity=65536)
     note(suite==expected_suite,"resolved suite")
-    note(isinstance(topo,list) and len(topo)==1 and topo[0].get("replicas")==[1,2,3] and topo[0].get("clients")==[6,7,8]
+    note(isinstance(topo,list) and len(topo)==1 and topo[0].get("replicas")==[1,2,3] and topo[0].get("clients")==list(clients)
          and topo[0].get("controller_node_id")==4,"topology")
     if isinstance(topo,list) and len(topo)==1 and isinstance(requested,list) and len(requested)==1:
         t,q=topo[0],requested[0]
@@ -273,14 +278,14 @@ def inspect(archive, plan):
              resolved[n].get("role")==v.get("role") and resolved[n].get("ssh_host")==v.get("ssh_host")
              and (v.get("tcp_ip")=="auto" or resolved[n].get("tcp_ip")==v.get("tcp_ip"))
              for n,v in wanted.items()),"resolved topology mapping")
-    role_ids={"1","2","3","6","7","8"}
-    expected_raw={f"raw/node-{n}/{trial}/"+("client" if n in {"6","7","8"} else "server") for n in role_ids}
+    role_ids={"1","2","3"}|client_set
+    expected_raw={f"raw/node-{n}/{trial}/"+("client" if n in client_set else "server") for n in role_ids}
     actual_raw={"/".join(p.split("/")[:4]) for p in archive.paths() if p.startswith("raw/") and len(p.split("/"))>=4}
     note(actual_raw==expected_raw,"raw participant paths")
     note(isinstance(inventory,dict) and set(inventory)==role_ids|{"4"},"inventory roles")
     if isinstance(inventory,dict) and all(isinstance(v,dict) for v in inventory.values()):
         boots=[v.get("boot_id") for v in inventory.values()]
-        note(all(isinstance(b,str) and b for b in boots) and len(set(boots))==7,"distinct boots")
+        note(all(isinstance(b,str) and b for b in boots) and len(set(boots))==4+len(clients),"distinct boots")
         for n in role_ids|{"4"}:
             r=inventory.get(n,{})
             node=next((v for v in topo[0]["nodes"] if str(v["id"])==n),{}) if isinstance(topo,list) and topo else {}
@@ -302,7 +307,7 @@ def inspect(archive, plan):
         return isinstance(b,list) and len(b)==2 and all(type(x) is int for x in b) and -100_000_000<=b[0]<=b[1]<=100_000_000
     note(isinstance(bounds,dict) and set(bounds)==role_ids and all(bound_ok(b) for b in bounds.values()),"clock offset bounds")
     initial=get("clock-preflight.json")
-    note(isinstance(initial,dict) and set(initial)=={"6","7","8"} and all(bound_ok(b) for b in initial.values()),"preflight clock bounds")
+    note(isinstance(initial,dict) and set(initial)==client_set and all(bound_ok(b) for b in initial.values()),"preflight clock bounds")
     records=[]
     exits={}
     samples=[]
@@ -322,7 +327,7 @@ def inspect(archive, plan):
             note(False,"cluster config format")
     remote_folder=manifest.get("remote_folder")
     note(isinstance(source,dict) and isinstance(source.get("remote_dir"),str) and remote_folder==source["remote_dir"]+"/runs/"+trial,"remote trial folder")
-    for node in [1,2,3,6,7,8]:
+    for node in (1,2,3,*clients):
         role="client" if node>=6 else "server"
         path=f"raw/node-{node}/{trial}/{role}/"
         log=get(path+"node.log","text")
@@ -350,7 +355,7 @@ def inspect(archive, plan):
             role_configs[str(node)]=cfg
             offset,count=plan["client_plan"][str(node)]
             wanted=dict(case,node=node,trial_id=trial,offset=offset,clients=count,targets=plan["client_targets"][str(node)],
-                        host_offer_rate=case["offered_ops_s"]*(offset+count)//384-case["offered_ops_s"]*offset//384,
+                        host_offer_rate=case["offered_ops_s"]*(offset+count)//case["total_clients"]-case["offered_ops_s"]*offset//case["total_clients"],
                         seed=case["seed"])
             note(isinstance(cfg,dict) and all(cfg.get(k)==v for k,v in wanted.items()),f"client config {node}")
             if isinstance(topo,list) and topo and isinstance(cfg,dict):

@@ -175,15 +175,16 @@ class Framing(unittest.IsolatedAsyncioTestCase):
             await echo.read_group(reader)  # clean group-boundary EOF
 
 
-def synthetic_topology():
-    return dict(replicas=[1,2,3],clients=[6,7,8],controller_node_id=4,peer_port=7000,client_port=8000,
+def synthetic_topology(client_count=3):
+    clients=[6,7,8][:client_count]
+    return dict(replicas=[1,2,3],clients=clients,controller_node_id=4,peer_port=7000,client_port=8000,
                 ssh_user="synthetic",nodes=[dict(id=n,tcp_ip=f"192.0.2.{n}",ssh_host=f"node-{n}.invalid",
-                   role="replica" if n<4 else "controller" if n==4 else "client") for n in (1,2,3,4,6,7,8)])
+                   role="replica" if n<4 else "controller" if n==4 else "client") for n in (1,2,3,4,*clients)])
 
 
-def fixture_plan(root,block=0):
+def fixture_plan(root,block=0,client_count=3):
     path=root/"topology.json"
-    path.write_text(json.dumps(synthetic_topology()))
+    path.write_text(json.dumps(synthetic_topology(client_count)))
     out=root/"plan"
     plan(D,out,block,path)
     return read(out/"planned.json")
@@ -206,6 +207,7 @@ def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=
     def put(p,v):
         files[p]=v if isinstance(v,str) else json.dumps(v)
     topo=planned["requested_topology"]
+    clients=topo["clients"]
     put("topology.json",[topo])
     put("topology-requested.json",[topo])
     remote="/tmp/rabia-synthetic-"+trial
@@ -213,16 +215,16 @@ def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=
     put("suite.json",dict(read(HERE.parent/"golden/cap128-only.json"),repetitions=1,queue_capacity=65536,seed=case["seed"]))
     put("inventory.json",synthetic_inventory(topo))
     # Deliberately omit all binary hashes. Under D11 this is a valid control.
-    put("clock-preflight.json",{str(n):[-100,100] for n in (6,7,8)})
+    put("clock-preflight.json",{str(n):[-100,100] for n in clients})
     manifest=dict(case=case,trial_id=trial,start_ns=epoch,valid=False,execution_complete=True,
         client_plan=planned["client_plan"],client_targets=planned["client_targets"],remote_folder=remote+"/runs/"+trial,
-        clock_offset_bounds_ns={str(n):[-100,100] for n in (1,2,3,6,7,8)},errors=[],cleanup_errors=[],collection_errors=[])
+        clock_offset_bounds_ns={str(n):[-100,100] for n in (1,2,3,*clients)},errors=[],cleanup_errors=[],collection_errors=[])
     for n in (1,2,3):
         put(f"build-{n}.log","Synthetic only; no cargo build")
     conf=str(cluster_id)+"\n"+str(case["seed"])+"\n"+"".join(f"192.0.2.{n}:7000 192.0.2.{n}:8000\n" for n in (1,2,3))
     put(folder+"/cluster.conf",conf)
     records=[]
-    for n in (1,2,3,6,7,8):
+    for n in (1,2,3,*clients):
         root=f"raw/node-{n}/{trial}/"+("client/" if n>=6 else "server/")
         put(root+"exit","0")
         put(root+"pid","123")
@@ -249,7 +251,7 @@ def synthetic_files(planned, invalid=False, trial="0"*32, cluster_id=123, epoch=
                        targets=planned["client_targets"][str(n)],host_offer_rate=ops//10,seed=case["seed"],
                        addresses=[[f"192.0.2.{i}",8000] for i in (1,2,3)]))
             put(root+"start.json",dict(start_ns=epoch))
-            r=dict(node=n,trial_id=trial,clients=128,measurement_seconds=10,scheduled_measurement_ns=begin,
+            r=dict(node=n,trial_id=trial,clients=count,measurement_seconds=10,scheduled_measurement_ns=begin,
                    bin_ns=10000,errors=0,process_cpu_seconds=1,max_worker_cpu_seconds=.25,
                    start_late_ns=0,drain_ns=0,max_dispatch_lag_ns=0,scheduled=ops,sent=ops,sent_groups=groups,
                    unsent=0,pacing_missed=0,pool_missed=0,pre_send_failed=0,completed=ops,reads=ops//2,
@@ -346,8 +348,8 @@ class ArchiveTests(unittest.TestCase):
 
 
 class PairTests(unittest.TestCase):
-    def make_pair(self,root):
-        planned=fixture_plan(root)
+    def make_pair(self,root,client_count=3):
+        planned=fixture_plan(root,client_count=client_count)
         for i,name in enumerate(("A","A-prime")):
             d=root/name
             (d/"analysis").mkdir(parents=True)
@@ -365,6 +367,33 @@ class PairTests(unittest.TestCase):
                               ("invocation.json",invocation),("plan.json",planned)):
                 (d/file).write_text(json.dumps(data))
         return root/"A",root/"A-prime"
+
+    def test_layout_pairs(self):
+        with tempfile.TemporaryDirectory() as td:
+            roots={}
+            for clients in (1,2,3):
+                root=Path(td)/str(clients)
+                root.mkdir()
+                first,second=self.make_pair(root,clients)
+                roots[clients]=(first,second)
+                result=compare(first,second)
+                self.assertEqual(result["issues"],[],result)
+                self.assertEqual(result["ratio_second_over_first"],1)
+                # Missing planned client record fails archive analysis even
+                # when the recorded summary still claims success.
+                planned=read(first/"plan.json")
+                files=synthetic_files(planned)
+                files.pop("raw/node-6/"+"0"*32+"/client/node.log")
+                archive=root/"missing-client.tar.gz"
+                archive_files(archive,files)
+                with Archive(archive) as ar:
+                    _,shared=inspect(ar,planned)
+                self.assertFalse(shared["archival_candidate"])
+                print("valid same-layout E0 pair and rejected missing client:",clients)
+            for a,b in ((1,2),(1,3),(2,3),(3,1)):
+                result=compare(roots[a][0],roots[b][1])
+                self.assertIn("same planned configuration/seed",result["issues"])
+                self.assertIsNone(result["ratio_second_over_first"])
 
     def test_pair_without_hashes_and_contradictions(self):
         with tempfile.TemporaryDirectory() as td:

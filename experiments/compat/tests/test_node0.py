@@ -55,11 +55,17 @@ class Controller(unittest.TestCase):
                              ["10.10.1.2", "10.10.1.3", "10.10.1.4"])
             self.assertEqual([topo.by_id(i).tcp_ip for i in topo.clients],
                              [f"10.10.1.{i}" for i in range(5, n + 1)])
-            if n == 7:
-                role_check(topo)
-                plan(D, self.root / "matched", 0, path)
-            else:
-                self.assertRaises(ValueError, role_check, topo)
+            self.assertEqual(role_check(topo),tuple(topo.clients))
+            for block in (0,1):
+                out=self.root / f"plan-{n}-{block}"
+                plan(D, out, block, path)
+                planned=json.loads((out/"planned.json").read_text())
+                self.assertEqual(planned["case"]["client_hosts"],n-4)
+                self.assertEqual(planned["case"]["seed"],2026+1000003*block)
+                self.assertEqual(len(planned["worker_schedule"]),6*(n-4))
+                self.assertEqual(planned["totals"]["measured_ops"],13000000)
+                self.assertEqual([planned["totals"][f"sockets_r{i}"] for i in range(3)],[128]*3)
+                self.assertTrue(all(v[1]==384//(n-4) for v in planned["client_plan"].values()))
             for mode in ("--setup", "--preflight-only", "--smoke"):
                 output = subprocess.check_output([sys.executable, "-B", "experiments/run.py",
                     "--dry-run", mode, "--topology", path, "--suite", C / "golden/cap128-only.json",
@@ -71,8 +77,11 @@ class Controller(unittest.TestCase):
 
     def simulate(self, fail=False):
         original = pi_stage.run_stage
-        self.enterContext(patch("plan.git_revision"))
-        self.enterContext(patch("plan.verify"))
+        self.enterContext(patch("pi_stage.git_revision"))
+        self.enterContext(patch("pi_stage.verify"))
+        # Model a separate checkout under the fake home even when the
+        # local test runner puts temporary files inside its repository.
+        self.enterContext(patch.object(pi_stage,"HERE",self.root.parent/"checkout/experiments/compat"))
         calls = []
 
         def controller(argv, **kwargs):
@@ -82,7 +91,10 @@ class Controller(unittest.TestCase):
             if fail:
                 kwargs["stdout"].write("simulated SSH permission denied\n")
                 return 255
-            if "--smoke" in argv:
+            if Path(argv[2]).name=="calibrate.py":
+                (run/"manifest.json").write_text(json.dumps({k:True for k in
+                    ("execution_complete","cleanup_success","collection_success","measurement_valid")}))
+            elif "--smoke" in argv:
                 data = json.dumps(dict(valid=True, execution_complete=True, summary=dict(status="OK"),
                                        errors=[], cleanup_errors=[], collection_errors=[])).encode()
                 info = tarfile.TarInfo("run/trial/manifest.json")
@@ -94,6 +106,16 @@ class Controller(unittest.TestCase):
                     (run / f"{name}.json").write_text("{}")
             return 0
 
+        actual_script=pilot.run_script
+        def dispatch(script,*args):
+            if Path(script).name=="plan.py":
+                actual_script(script,*args)  # real upstream dry-runs only
+                return
+            assert Path(script).name=="pi_stage.py"
+            with patch.object(sys,"argv",[str(script),*map(str,args)]):
+                if pi_stage.main():
+                    raise ValueError(f"{args[0]} did not pass")
+        self.enterContext(patch.object(pilot,"run_script",side_effect=dispatch))
         self.enterContext(patch.object(pi_stage, "run_stage", side_effect=lambda *a: original(*a, call=controller)))
         self.enterContext(patch.object(pilot, "check_controller"))
         self.enterContext(patch.object(os, "geteuid", return_value=1000))
@@ -114,10 +136,12 @@ class Controller(unittest.TestCase):
         self.invoke("smoke")
         self.assertIn("--smoke", calls[2])
         self.assertTrue((self.root / "current/smoke/SUCCESS").exists())
-        for args in [("baseline",), ("calibrate", "650000"), ("e0", "0", "A"), ("pair", "0")]:
-            with self.assertRaisesRegex(ValueError, "seven"):
-                self.invoke(*args)
         self.assertEqual(len(calls), 3)
+        with self.assertRaisesRegex(ValueError, "required earlier stage incomplete"):
+            self.invoke("baseline")
+        self.invoke("calibrate","650000")
+        self.assertTrue((self.root / "current/cal-650000-d6-r8-delay0-slow0/SUCCESS").is_file())
+        self.assertEqual(len(calls),4)
 
     def test_failed_setup_stops_and_preserves(self):
         calls = self.simulate(fail=True)
@@ -133,14 +157,15 @@ class Controller(unittest.TestCase):
         self.assertNotEqual((self.root / "current").resolve(), old)
         self.assertIn("permission denied", (old / "setup/controller.log").read_text())
 
-    def test_matched_uses_frozen_cli(self):
+    def test_all_layouts_use_same_stage_cli(self):
         self.simulate()
-        with patch.object(pilot, "run_script") as runner:
-            self.invoke("setup", "7")
-            self.assertEqual([call.args[0].name for call in runner.call_args_list],
-                             ["plan.py", "plan.py", "pi_stage.py", "pi_stage.py"])
-            self.assertIn("--allow-setup", runner.call_args_list[2].args)
-            self.assertIn("preflight", runner.call_args_list[3].args)
-            self.invoke("e0", "1", "A-prime")
-            self.assertEqual(runner.call_args.args[-3:],
-                             ((self.root / "current").resolve() / "block1", "--arm", "A-prime"))
+        for n in (5,6,7):
+            with self.subTest(n=n), patch.object(pilot, "run_script") as runner:
+                self.invoke("setup", str(n),"--new")
+                self.assertEqual([call.args[0].name for call in runner.call_args_list],
+                                 ["plan.py", "plan.py", "pi_stage.py", "pi_stage.py"])
+                self.assertIn("--allow-setup", runner.call_args_list[2].args)
+                self.assertIn("preflight", runner.call_args_list[3].args)
+                self.invoke("e0", "1", "A-prime")
+                self.assertEqual(runner.call_args.args[-3:],
+                                 ((self.root / "current").resolve() / "block1", "--arm", "A-prime"))

@@ -11,7 +11,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 
 INFRA = "268271c89441c23e61ff0fc24321bd1d51b8f7e6"
 DONOR = "b0b058dc8ae3227ba235836b41edb1a4f4905053"
@@ -53,7 +52,13 @@ def sources():
     S.parent.mkdir(exist_ok=True)
     for root, rev in ((S, INFRA), (D, DONOR)):
         if root.exists():
-            continue  # the pinned runner checks the local revision and clean status
+            git = ["git", "-C", str(root)]
+            if subprocess.check_output(git + ["status", "--porcelain", "--untracked-files=all"], text=True):
+                raise ValueError(f"Local checkout is not clean: {root}")
+            if subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip() != rev:
+                subprocess.run(git + ["fetch", "origin", rev], check=True)
+                subprocess.run(git + ["checkout", "--detach", rev], check=True)
+            continue
         print(f"Cloning {root.name} ...", flush=True)
         with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
             checkout = Path(tmp) / root.name
@@ -75,6 +80,7 @@ def start(count, user, fresh):
     runs.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=runs, prefix=f"n{count}-"))
     (work / "topology.json").write_text(json.dumps(doc, indent=2) + "\n")
+    (work / "infra-revision").write_text(INFRA + "\n")
     shutil.copyfile(__file__, work / "pilot.py")
     link = work / "next"
     link.symlink_to(work)
@@ -83,10 +89,9 @@ def start(count, user, fresh):
     for i, node in enumerate(doc["nodes"]):
         print(f"  node{i}  {node['tcp_ip']}  {node['role']}  (logical ID {node['id']})", flush=True)
     sources()
-    if count == 7:
-        for block in (0, 1):
-            run_script(C / "plan.py", "--donor", D, "--topology", work / "topology.json",
-                       "--block", str(block), "--out", work / f"block{block}")
+    for block in (0, 1):
+        run_script(C / "plan.py", "--donor", D, "--topology", work / "topology.json",
+                   "--block", str(block), "--out", work / f"block{block}")
     return work
 
 
@@ -95,39 +100,18 @@ def run_script(script, *args):
     subprocess.run([sys.executable, "-B", script, *args], check=True)
 
 
-def functional(work, stage, doc):
-    """Use the frozen stage receipts and smoke checks without creating a B0 plan."""
-    if stage not in ("setup", "preflight", "smoke"):
-        raise ValueError("Five and six nodes support setup and smoke only. Matched B0 requires seven.")
-    sys.path[:0] = [str(C), str(D / "experiments")]
-    from cluster import Topology
-    from pi_stage import run_stage
-    from plan import git_revision, read, verify
-
-    git_revision(S, INFRA)
-    verify(D, checkout=True)
-    Topology.from_doc(doc)
-    args = SimpleNamespace(work=work, stage=stage, allow_setup=stage == "setup", arm=None,
-                           donor=D, ssh_user=doc["ssh_user"], identity=None, infra_revision=INFRA)
-    plan = dict(schema="node0.functional-only", block=0, server=DONOR, requested_topology=doc)
-    if run_stage(args, plan, read(C / "golden/cap128-only.json"), doc):
-        raise ValueError(f"{stage} did not pass")
-
-
 def stage(work, action, user, block=0, extra=()):
     doc = json.loads((work / "topology.json").read_text())
     count = len(doc["nodes"])
     if doc != topology(count, user):
         raise ValueError("Unexpected topology or login. Check the current session.")
+    if not (work / "infra-revision").is_file() or (work / "infra-revision").read_text().strip() != INFRA:
+        raise ValueError(f"Session uses an older launcher. After confirming all jobs stopped, run setup {count} --new.")
     if (work / "BLOCKED").exists():
         raise ValueError(f"Previous stage incomplete. Inspect {work}/BLOCKED/attempt and logs.")
     if action in ("setup", "preflight", "smoke"):
         print(f"Running {action}. Log: {work / action / 'controller.log'}", flush=True)
-    if count < 7:
-        functional(work, action, doc)
-        if action == "smoke":
-            print(f"Functional pilot complete. Save {work} before releasing the reservation.")
-    elif action == "pair":
+    if action == "pair":
         order = json.loads((work / f"block{block}/planned.json").read_text())["proposed_order"]
         run_script(C / "pair.py", *(work / f"e0-b{block}-{arm}" for arm in order),
                    "--out", work / f"pair{block}.json")
